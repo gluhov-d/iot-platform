@@ -52,13 +52,14 @@ services/router-manager/                  # один Go-модуль, две п�
 ├── cmd/router-manager/main.go            # serve | healthcheck
 ├── cmd/router-emulator/main.go
 ├── internal/config/                      # разбор окружения, проверка ограничений
-├── internal/domain/{model,port,service}/ # Command, переходы, ошибки; порты хранилища, кэша, метрик, часов; CommandService, StuckScanner
+├── internal/domain/{model,port,service}/ # Command, переходы, ошибки; порты хранилища, кэша, событий, метрик, часов;
+│                                         # CommandService, StuckScanner, EventPublisher
 ├── internal/adapter/in/grpc/             # RouterAdminService, RouterAgentService, перехватчики recovery и срока вызова
 ├── internal/adapter/in/grpc/auth/        # jwt.go (сервисный токен), router.go (перехватчик подписи роутера)
 ├── internal/routerauth/                  # подпись и проверка роутера (общая с эмулятором)
 ├── internal/archtest/                    # границы пакетов
 ├── internal/adapter/out/postgres/        # pgx-репозиторий (+ *_it_test.go)
-├── internal/adapter/out/redis/           # негативный кэш (Lua) (+ *_it_test.go)
+├── internal/adapter/out/redis/           # негативный кэш (Lua), одноразовость подписи (+ *_it_test.go)
 ├── internal/observability/               # otel, slog-обработчик с traceId, метрики
 ├── internal/gen/                         # сгенерированный код (в .gitignore)
 ├── emulator/                             # библиотека эмулятора (используют cmd и IT)
@@ -77,7 +78,9 @@ infrastructure/config/grafana/provisioning/alerting/router-manager.yaml
 | router-manager вместо планового Command Service; связи Camunda и Device Gateway с командами убраны | Задание задаёт модель «роутер забирает сам»; узлы — план | 0020 |
 | Унарный опрос; выдача и зависшие — одним выражением `SKIP LOCKED` | Ровно один раз при нескольких экземплярах без блокировок между ними (R1, R2) | 0021 |
 | Негативный кэш с поколением и сроком меньше двух интервалов | Закрывает гонку чтения и создания, ограничивает устаревание при сбое Redis (R5) | 0022 |
-| Роутеры — HMAC с выведенным ключом; администратор — сервисный токен | Проверка подписи без базы для миллионов; одноразовость — `SET NX` в Redis (R17, R23); токен — как у device-service (R15) | 0023 |
+| Роутеры — HMAC с выведенным ключом; администратор — сервисный токен | Проверка подписи без базы для миллионов; одноразовость — `SET NX` в Redis, при его сбое — `router_auth_replay` в PostgreSQL (R17, R23); токен — как у device-service (R15) | 0023 |
+| Зависшие команды: смена статуса и событие одним выражением, публикация из outbox в лог | Остановка экземпляра между шагами не теряет оповещение; дубль строки не даёт второго оповещения (R25) | 0025 |
+| Создание: `request_id` обязателен, ответ из записи и `created`, причина ошибки в `ErrorInfo` | Неизвестный результат записи разрешается повтором (R24) | 0027 |
 | Проект protos, Go-код генерируется при сборке из артефакта Nexus; один Go-модуль | Одна версия контракта у всех; один сгенерированный пакет в бинарнике (R13, R14, R20, R21) | 0024 |
 | Проход зависших в каждом экземпляре, событие лога → правило Grafana по Loki | Оповещение на каждую команду без метки `command_id` у метрик (R2, R18) | 0025 |
 | База `iot_commands` на общем PostgreSQL, своя роль, миграции db-migrator | «Своя база» без нового экземпляра; схема — только миграциями (R22) | 0026 |
@@ -97,8 +100,10 @@ infrastructure/config/grafana/provisioning/alerting/router-manager.yaml
 | Команды нет / чужая (`GetCommand`, `ReportResult`) | `NOT_FOUND` | — |
 | Ответ на команду NEW | `FAILED_PRECONDITION` | `command not issued` |
 | PostgreSQL недоступен | `UNAVAILABLE` | `storage unavailable` |
-| Срок вызова истёк | `DEADLINE_EXCEEDED` | — |
-| Redis недоступен | нет ошибки | работа через базу, `router_manager_cache_errors_total` |
+| Срок вызова истёк | `DEADLINE_EXCEEDED` | у `CreateCommand` — `ErrorInfo` `RESULT_UNKNOWN` |
+| `CreateCommand`: запись точно не выполнена (`pgconn.SafeToRetry`, ошибка PostgreSQL) | `UNAVAILABLE` | `ErrorInfo` `COMMAND_NOT_CREATED` (домен `router-manager.iotplatform`) |
+| `CreateCommand`: результат записи неизвестен (обрыв после отправки) | `UNAVAILABLE` | `ErrorInfo` `RESULT_UNKNOWN` — повторить с тем же `request_id` |
+| Redis недоступен | нет ошибки | работа через базу, одноразовость подписи — через PostgreSQL; `router_manager_cache_errors_total`, `router_manager_replay_checks_total{store="postgres"}` |
 | Паника обработчика | `INTERNAL` | `internal error`; стек — в лог |
 
 ## Переменные окружения
@@ -120,7 +125,8 @@ infrastructure/config/grafana/provisioning/alerting/router-manager.yaml
 | `ROUTER_STUCK_SCAN_INTERVAL` / `ROUTER_STUCK_SCAN_BATCH` | `10s` / `100` | проход зависших |
 | `ROUTER_STATUS_SNAPSHOT_INTERVAL` | `15s` | снимок статусов для метрики |
 | `ROUTER_AUTH_KEYS` / `ROUTER_AUTH_CURRENT_KEY_ID` / `ROUTER_AUTH_MAX_SKEW` | `k1:<base64>` / `k1` / `60s` | подпись роутеров |
-| `ROUTER_AUTH_REPLAY_TTL` | `120s` | срок записи принятой подписи; сервис не стартует при значении меньше `2 × ROUTER_AUTH_MAX_SKEW` |
+| `ROUTER_AUTH_REPLAY_TTL` | `120s` | срок записи принятой подписи (Redis и `router_auth_replay`) и режима PostgreSQL после ошибки Redis; сервис не стартует при значении меньше `2 × ROUTER_AUTH_MAX_SKEW` |
+| `ROUTER_EVENT_PUBLISH_INTERVAL` / `ROUTER_EVENT_PUBLISH_BATCH` | `2s` / `100` | публикация событий outbox в лог |
 | `ROUTER_MANAGER_AUDIENCE` | `router-manager` | аудитория токена |
 | `KEYCLOAK_ISSUER_URI`, `KEYCLOAK_JWK_SET_URI`, `KEYCLOAK_JWK_READ_TIMEOUT`, `JWT_CLOCK_SKEW` | как у device-service | проверка токена |
 | `ROUTER_MANAGER_CONSUMER_SECRET` / `ROUTER_MANAGER_READER_SECRET` | секреты | клиенты realm |

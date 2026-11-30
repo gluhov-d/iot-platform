@@ -8,7 +8,7 @@ sequenceDiagram
     participant PG as PostgreSQL iot_commands
 
     R->>RM: PollCommand() + подпись HMAC
-    RM->>RM: проверка подписи и SET NX повтора — как в rm-poll-empty-sequence
+    RM->>RM: проверка подписи и одноразовости (Redis, при сбое — PostgreSQL) — как в rm-poll-empty-sequence
     break подпись неверна или повтор
         RM-->>R: UNAUTHENTICATED
     end

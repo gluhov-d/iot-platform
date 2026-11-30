@@ -11,11 +11,21 @@ sequenceDiagram
     break подпись неверна, ключ неизвестен или время вне окна
         RM-->>R: UNAUTHENTICATED (причина — только в логе)
     end
-    RM->>RD: SET router:sig:v1:{routerId}:{sig} 1 NX PX 120000
-    break подпись уже принята (повтор)
-        RM-->>R: UNAUTHENTICATED
+    alt Redis отвечает и экземпляр не в режиме PostgreSQL
+        RM->>RD: SET router:sig:v1:{routerId}:{sig} 1 NX PX 120000
+        RD-->>RM: OK — подпись принята впервые (nil — уже была)
+    else ошибка или срок Redis — резервная проверка, общая для экземпляров
+        RM->>RM: режим PostgreSQL на ROUTER_AUTH_REPLAY_TTL после последней ошибки Redis
+        RM->>PG: INSERT INTO router_auth_replay (router_id, sha256(sig), now() + 120 с)<br/>ON CONFLICT DO UPDATE … WHERE expires_at < now() RETURNING 1
+        PG-->>RM: 1 строка — впервые, 0 строк — повтор
+        Note over RM,PG: В режиме PostgreSQL проверяются оба хранилища (Redis — если отвечает):<br/>подпись, принятая во время сбоя, не пройдёт и после восстановления Redis
     end
-    Note over RM,RD: Redis недоступен — проверка повтора пропускается,<br/>router_manager_replay_check_skipped_total +1
+    break подпись уже принята (повтор) — в Redis или в PostgreSQL
+        RM-->>R: UNAUTHENTICATED (router_manager_replay_checks_total result=replay)
+    end
+    break недоступны и Redis, и PostgreSQL
+        RM-->>R: UNAVAILABLE — опрос без базы невозможен
+    end
     RM->>RD: GET router:cmd:none:v1:{routerId}
     alt запись «нет команды» есть
         RD-->>RM: 1
@@ -30,4 +40,4 @@ sequenceDiagram
         Note over RM,RD: Поколение изменилось (команду создали во время опроса) — запись не делается,<br/>следующий опрос пойдёт в базу и получит команду
         RM-->>R: OK без command (router_manager_polls_total{source=db})
     end
-    Note over R,PG: Redis недоступен: все четыре обращения к Redis пропускаются по тайм-ауту (100 мс),<br/>опрос идёт в базу и отвечает штатно, ошибки — router_manager_cache_errors_total
+    Note over R,PG: Redis недоступен: обращения к Redis заканчиваются по тайм-ауту (100 мс), одноразовость подписи —<br/>в PostgreSQL, опрос идёт в базу и отвечает штатно, ошибки — router_manager_cache_errors_total

@@ -39,3 +39,21 @@
 
 **Metrics:** требований 27 FR + 5 SC; задач 49 (из них **ЧЕЛОВЕК** 3: T005, T042, T047); критических находок 0; открытых HIGH 0,
 открытых MEDIUM 1 (R3).
+
+## Проход после ревью PR #8 (2026-11-29)
+
+Четыре замечания ревью к диаграммам последовательности. Все четыре верны: схемы точно отражали спеку, ошибка была в самих
+решениях — FR, data-model и ADR их не описывали. Исправления сделаны в spec (сессия Clarifications 2026-11-29, FR-004, FR-010,
+FR-015, FR-018, FR-022, FR-026, Edge Cases, Key Entities), data-model, plan, research (R23 дополнен, новые R24, R25),
+ADR-0023, ADR-0025, новом ADR-0027, контракте, tasks и диаграммах.
+
+| ID | Category | Severity | Location(s) | Summary | Статус |
+|----|----------|----------|-------------|---------|--------|
+| P1 | Reliability | HIGH | FR-010, ADR-0025, data-model.md, `rm-stuck-command-sequence.mmd` | Строка `command_stuck` писалась после `UPDATE` отдельным шагом: остановка экземпляра между шагами теряла оповещение — следующий проход команду уже не выбирал | Исправлено (решение владельца — outbox): смена статуса и событие `COMMAND_STUCK` в `router_command_events` одним выражением; публикация `SKIP LOCKED` → лог → `published_at`, повторная доставка после остановки; оповещение по сохранённому состоянию отвергнуто (доступ Grafana к базе сервиса). Тесты: T017, T019, T029 `TestStuckEventSurvivesInstanceStop`, T037 (дубль строки — один экземпляр) |
+| P2 | Security | HIGH | FR-018, ADR-0023, research.md R23, `rm-poll-empty-sequence.mmd` | При недоступном Redis проверка повтора подписи отключалась: перехваченный `PollCommand` можно было повторять и забирать следующие команды | Исправлено: резервная проверка в PostgreSQL (`router_auth_replay`, общая для экземпляров), режим PostgreSQL на `ROUTER_AUTH_REPLAY_TTL` после ошибки Redis с проверкой обоих хранилищ, недоступны оба — `UNAVAILABLE`; метрика `router_manager_replay_checks_total{store,result}` вместо счётчика пропусков. Ограничение (Redis недоступен только одному экземпляру) записано в ADR-0023 и R23. Тесты: T015, T019, T021, T033 `TestReplayRejectedWithRedisPaused` (заменяет `TestReplayGuardSkippedWithRedisPaused` из прохода выше) |
+| P3 | Correctness | HIGH | FR-004, ADR-0027, plan.md «Ошибки», `rm-create-command-sequence.mmd` | После истечения срока `CreateCommand` отвечал «команды нет», хотя запись могла зафиксироваться; без обязательного `request_id` повтор создавал вторую команду | Исправлено (решение владельца): `request_id` обязателен; подтверждённый откат (`pgconn.SafeToRetry`, ошибка PostgreSQL) — `COMMAND_NOT_CREATED`, остальное — `RESULT_UNKNOWN` в `google.rpc.ErrorInfo`, повтор с прежним `request_id` возвращает созданную команду (R24). Тесты: T016, T020, T023, T028 `TestCreateRetryAfterUnknownResult` |
+| P4 | Correctness | MEDIUM | FR-004, контракт, `rm-create-command-sequence.mmd` | Ответ на повтор создания сообщал `status NEW`, хотя команда могла быть уже SENT, SUCCESS или FAILED | Исправлено (решение владельца): ответ из прочитанной записи и поле `created` в `CreateCommandResponse`. Тесты: T016, T019, T028 `TestCreateRetryAfterCompletion` |
+| R4 | Risk | MEDIUM | research.md | Новые непроверенные предположения: R23 (резерв), R24 (классификация на живом PostgreSQL), R25 (атомарность изменяющего CTE, дубль строки) | Открыто: у каждого есть проверяющая задача `(Rn)` и запасной вариант |
+
+**Metrics:** требований 27 FR + 5 SC, покрытие 32 из 32; задач 49 (номера не менялись); критических находок 0; открытых HIGH 0,
+открытых MEDIUM 2 (R3, R4).

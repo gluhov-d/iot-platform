@@ -6,7 +6,7 @@
 Формат: `- [ ] TNNN [P?] [Mac?] действие — файлы (требования)`. `[P]` — можно параллельно: другие файлы, нет зависимости от
 незавершённых задач. Тест пишется раньше кода, который он проверяет, и сначала падает. **ЧЕЛОВЕК** — шаг выполняет человек:
 исполнитель останавливается и ждёт. `(Rn)` — задача проверяет предположение research.md: не подтвердилось — остановиться и
-сообщить. Решения со статусом «Проверено» (R1–R6, R8–R14, R16–R18) записаны в задачах как требования; R7, R15 (частично), R19–R23
+сообщить. Решения со статусом «Проверено» (R1–R6, R8–R14, R16–R18) записаны в задачах как требования; R7, R15 и R24 (частично), R19–R23, R25
 проверяют задачи с пометкой `(Rn)`.
 
 **Место выполнения.** Go-сборка и тесты — в контейнере `golang:1.26.11-bookworm` (`docker run`, тома `iot-rm-gomod`,
@@ -62,7 +62,7 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
   даёт одну цель из `DB_URL`, `DB_USER`, `DB_PASSWORD` и каталог `db/migration/router-manager`; без переменной — прежние шарды и `devices`; затем
   `DBM/src/main/java/…/dbmigrator/{DbMigrator.java,MigrationTarget.java}` (FR-015)
 - [ ] T008 [P] Миграция `DBM/src/main/resources/db/migration/router-manager/V1__router_commands.sql` — DDL дословно из
-  [data-model.md](data-model.md) (FR-015)
+  [data-model.md](data-model.md): `router_commands`, `router_command_events`, `router_auth_replay`, права (FR-010, FR-015, FR-018)
 - [ ] T009 Compose: у `postgres` убрать `profiles: [platform]`; сервисы `router-manager-db-init` (образ `postgres:${POSTGRES_VERSION}`,
   после `postgres` healthy) и `db-migrator-router-manager` (образ db-migrator, `MIGRATION_SET=router-manager`, `DB_URL`/`DB_USER`/`DB_PASSWORD` по plan.md, после db-init);
   переменные `ROUTER_MANAGER_DB_*` в `.env.example` — `INF/docker-compose.yaml`, `.env.example` (FR-015, FR-021)
@@ -90,16 +90,21 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
   `UNAUTHENTICATED` и `PERMISSION_DENIED`, строгий старт без JWKS; затем `RM/internal/adapter/in/grpc/auth/jwt.go`
   (keyfunc/v3, `iss` из `KEYCLOAK_ISSUER_URI`, ключи по `KEYCLOAK_JWK_SET_URI`, R16) (FR-017, FR-019)
 - [ ] T015 [P] (R23) Тест до кода `RM/internal/routerauth/routerauth_test.go` — таблица R17 на строке подписи data-model.md, подмена
-  каждого поля тела и nonce, бенчмарк; `RM/internal/adapter/in/grpc/auth/router_test.go` на заглушке порта `ReplayGuard`: повтор →
-  `UNAUTHENTICATED`, ошибка хранилища → запрос принят и счётчик +1, неверная подпись в хранилище не пишется; затем
-  `RM/internal/routerauth/{sign.go,verify.go}`, перехватчик `RM/internal/adapter/in/grpc/auth/router.go` и `SET NX` в
-  `RM/internal/adapter/out/redis/replay.go` (FR-018)
+  каждого поля тела и nonce, бенчмарк; `RM/internal/adapter/in/grpc/auth/router_test.go` на заглушках двух хранилищ
+  одноразовости (Redis, PostgreSQL) и часов: повтор → `UNAUTHENTICATED`; ошибка Redis → проверка в PostgreSQL и режим PostgreSQL
+  на `ROUTER_AUTH_REPLAY_TTL`, в нём повтор, известный любому хранилищу, отвергается; ошибка обоих → `UNAVAILABLE`; неверная
+  подпись ни в одно хранилище не пишется; затем `RM/internal/routerauth/{sign.go,verify.go}`, перехватчик
+  `RM/internal/adapter/in/grpc/auth/{router.go,replay_guard.go}` и `SET NX` в `RM/internal/adapter/out/redis/replay.go` (FR-018)
 - [ ] T016 Тест до кода `RM/internal/domain/service/command_service_test.go` на заглушках портов: опрос с записью «нет команды» —
   без вызова хранилища; промах — выдача, при пустом ответе — запись с поколением до запроса; создание — хранилище, затем
-  поколение; ошибка кэша — путь через хранилище; ответ роутера по таблице data-model.md, поздний ответ — счётчик; затем
+  поколение; повтор создания — ответ из записи хранилища с её статусом и `created = false`; ошибка записи — `COMMAND_NOT_CREATED`
+  или `RESULT_UNKNOWN` по классу ошибки порта; ошибка кэша — путь через хранилище; ответ роутера по таблице data-model.md,
+  поздний ответ — счётчик; затем
   `RM/internal/domain/port/*.go`, `RM/internal/domain/service/command_service.go` (FR-004…FR-008, FR-012, FR-013)
-- [ ] T017 Тест до кода `RM/internal/domain/service/stuck_scanner_test.go` — каждая возвращённая команда даёт одну строку
-  `command_stuck` и `+1` к счётчику, ошибка хранилища пропускает такт; затем `RM/internal/domain/service/stuck_scanner.go` (FR-010)
+- [ ] T017 Тест до кода `RM/internal/domain/service/stuck_scanner_test.go` — проход вызывает одну операцию хранилища «перевести и
+  записать события», `+1` к счётчику на команду, ошибка хранилища пропускает такт; `RM/internal/domain/service/event_publisher_test.go` —
+  строка `command_stuck` на каждое событие пачки и только затем подтверждение, ошибка логгера или подтверждения — события не
+  подтверждены и уходят в следующем такте; затем `RM/internal/domain/service/{stuck_scanner.go,event_publisher.go}` (FR-010)
 - [ ] T018 [P] Тест границ пакетов `RM/internal/archtest/arch_test.go`: `internal/domain/...` не импортирует `internal/adapter/...`,
   `internal/observability`, `internal/gen`, pgx, go-redis, grpc (`go list -deps`) (FR-025)
 
@@ -109,19 +114,24 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 
 - [ ] T019 Тест до кода `RM/internal/adapter/out/postgres/repository_it_test.go` (тег `integration`, `postgres:16-alpine`, схема —
   SQL из T008): два пула × 16 горутин выдают 500 команд ровно по разу (R1); проход зависших из двух пулов — каждую один раз (R2);
-  повторный ответ — 0 строк (R3); создание с тем же `request_id` — одна строка; затем `RM/internal/adapter/out/postgres/repository.go`
-  (pgx, `otelpgx`, выражения data-model.md) (FR-004…FR-010, FR-015)
-- [ ] T020 Тест `RM/internal/adapter/out/postgres/deadline_it_test.go`: запрос с дедлайном 200 мс прерывается, ошибка
-  `DEADLINE_EXCEEDED`-класса, пул исправен (R4) (FR-014)
-- [ ] T021 (R7) Сначала `RM/internal/adapter/out/redis/cache_it_test.go`: на приостановленном Redis вызов с контекстом 300 мс
+  повторный ответ — 0 строк (R3); создание с тем же `request_id` — одна строка, второй вызов `created = false` с текущим статусом;
+  (R25) у каждой переведённой команды ровно одно событие, публикация из двух пулов — каждое событие подтверждено один раз,
+  публикация с откатом транзакции после записи лога — событие снова в выборке; резервная одноразовость `router_auth_replay` —
+  второй `INSERT` той же подписи из другого пула даёт «повтор», истёкшая запись принимается заново, очистка удаляет истёкшие; затем
+  `RM/internal/adapter/out/postgres/{repository.go,events.go,replay.go}` (pgx, `otelpgx`, выражения data-model.md) (FR-004…FR-010, FR-015, FR-018)
+- [ ] T020 (R24) Тест `RM/internal/adapter/out/postgres/deadline_it_test.go`: запрос с дедлайном 200 мс прерывается, ошибка
+  `DEADLINE_EXCEEDED`-класса, пул исправен (R4); классификация ошибки создания: PostgreSQL остановлен до соединения —
+  «не создана» (`SafeToRetry`), отказ выражения сервером — «не создана», срок истёк после отправки `INSERT` (блокировка строки
+  в соседней транзакции) — «неизвестно»; затем классификатор в `RM/internal/adapter/out/postgres/errors.go` (FR-004, FR-014)
+- [ ] T021 (R7, R23) Сначала `RM/internal/adapter/out/redis/cache_it_test.go`: на приостановленном Redis вызов с контекстом 300 мс
   возвращается не позже 400 мс при `ContextTimeoutEnabled: true` (и не возвращается без флага); затем гонка поколения (R5),
-  пауза и восстановление (R6), Sentinel по именам (R8); затем `RM/internal/adapter/out/redis/cache.go` (FailoverClient, Lua из
-  data-model.md, `redisotel`) (FR-012…FR-014)
+  пауза и восстановление (R6), Sentinel по именам (R8), `SET NX` подписи при паузе — ошибка за срок вызова; затем
+  `RM/internal/adapter/out/redis/cache.go` (FailoverClient, Lua из data-model.md, `redisotel`) (FR-012…FR-014, FR-018)
 - [ ] T022 [P] Тест до кода `RM/internal/observability/observability_test.go`: строка slog JSON с `traceId`/`spanId` из контекста;
   реестр метрик содержит все имена FR-022 и ни одной метки `router_id`/`command_id`; затем `RM/internal/observability/{log.go,
   trace.go,metrics.go}` (OTLP gRPC в `OTEL_EXPORTER_OTLP_ENDPOINT`) (FR-022, FR-023)
 - [ ] T023 Тест до кода `RM/internal/adapter/in/grpc/server_test.go` (bufconn): коды таблицы «Ошибки» plan.md для каждого метода,
-  `more_pending`, перехват паники → `INTERNAL`, срок = меньшее из клиента и `ROUTER_REQUEST_TIMEOUT`, health; затем
+  `ErrorInfo` `COMMAND_NOT_CREATED` / `RESULT_UNKNOWN` у `CreateCommand`, поле `created`, `more_pending`, перехват паники → `INTERNAL`, срок = меньшее из клиента и `ROUTER_REQUEST_TIMEOUT`, health; затем
   `RM/internal/adapter/in/grpc/{admin.go,agent.go,interceptors.go,server.go}` (FR-003…FR-007, FR-014, FR-019)
 - [ ] T024 Тест до кода `RM/cmd/router-manager/main_test.go` на коды `healthcheck` (R10, 0/1); затем `RM/cmd/router-manager/main.go`:
   подкоманды `serve` и `healthcheck`, сборка зависимостей, строгий старт JWKS, проход зависших и снимок статусов по таймерам,
@@ -149,9 +159,15 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
   и ролью `router_manager`, `redis:8.6.7-alpine`, `quay.io/keycloak/keycloak:26.0.8` с realm из `INF/config/keycloak` (файл —
   с правами 0644); один или два сервера router-manager в процессе на своих портах; эмулятор — пакет `emulator`; приём строк лога
   (обработчик slog в памяти); счётчик SQL (`pgx` QueryTracer) (FR-026)
-- [ ] T028 `RM/it/full_path_test.go`: `TestCommandReachesSuccess`, `TestRouterFailureMarksFailed` (FR-005, FR-007, FR-026)
-- [ ] T029 `RM/it/stuck_test.go`: `TestStuckCommandFailsWithAlertEvent` — доля молчащих 1.0, срок 2 с, два экземпляра: FAILED
-  (`TIMEOUT`), ровно одна строка `command_stuck` на команду с `command_id`; поздний ответ — `applied = false` (FR-010, FR-011, SC-004)
+- [ ] T028 `RM/it/full_path_test.go`: `TestCommandReachesSuccess`, `TestRouterFailureMarksFailed`, `TestCreateRetryAfterCompletion`
+  (повтор с тем же `request_id` после SUCCESS — `SUCCESS`, `created = false`), `TestCreateRetryAfterUnknownResult` (ответ задержан
+  после фиксации обёрткой хранилища, клиент получает `RESULT_UNKNOWN`, повтор возвращает ту же команду, строка одна) (R24)
+  (FR-004, FR-005, FR-007, FR-026)
+- [ ] T029 (R25) `RM/it/stuck_test.go`: `TestStuckCommandFailsWithAlertEvent` — доля молчащих 1.0, срок 2 с, два экземпляра: FAILED
+  (`TIMEOUT`), у каждой команды событие в `router_command_events`, хотя бы одна строка `command_stuck` с её `command_id`, после
+  прогона неотправленных нет; `TestStuckEventSurvivesInstanceStop` — публикация первого экземпляра останавливается после
+  перевода (тестовая точка остановки до записи лога и вариант после записи до подтверждения), экземпляр закрыт, второй отправляет
+  событие; поздний ответ — `applied = false` (FR-010, FR-011, SC-004)
 - [ ] T030 `RM/it/two_instances_test.go`: `TestTwoInstancesIssueOnce` — 50 роутеров, 1000 команд, два экземпляра: каждая получена
   один раз, 1000 итоговых статусов; остановка одного экземпляра посреди прогона — остальные команды доходят (FR-009, FR-016, SC-003)
 - [ ] T031 `RM/it/negative_cache_test.go`: `TestRepeatedEmptyPollSkipsDatabase` — второй опрос без команды: 0 SQL;
@@ -162,8 +178,9 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 - [ ] T033 `RM/it/auth_test.go`: `TestAdminWithoutToken`, `TestAdminForeignAudience` (токен `device-service-consumer`),
   `TestReaderCannotCreate`, `TestUserTokenDenied` (пользовательский токен → `PERMISSION_DENIED`), `TestConsumerCreatesAndReads`,
   `TestRouterWrongKeyRejected`, `TestUnsignedRouterRequest` (без метаданных подписи → `UNAUTHENTICATED`), `TestReplayedRequestRejected`
-  (тот же запрос дважды → второй `UNAUTHENTICATED`), `TestTamperedReportRejected` (изменённый `outcome`), `TestReplayGuardSkippedWithRedisPaused`
-  (R15, R23) (FR-017, FR-018, SC-005)
+  (тот же запрос дважды → второй `UNAUTHENTICATED`), `TestTamperedReportRejected` (изменённый `outcome`), `TestReplayRejectedWithRedisPaused`
+  (Redis приостановлен: повтор принятого запроса на тот же и на второй экземпляр — `UNAUTHENTICATED` через PostgreSQL; после
+  `unpause` повтор той же подписи — тоже отказ) (R15, R23) (FR-017, FR-018, SC-005)
 - [ ] T034 `RM/it/deadline_trace_test.go`: `TestDeadlineReachesStorage` (FR-014), `TestPollTraceHasRedisAndPostgresSpans` —
   экспортёр в памяти: родитель спанов Redis и pgx — спан сервера, `traceId` строки лога совпадает (FR-023)
 
@@ -173,12 +190,13 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 
 - [ ] T035 Compose: `router-manager` (`deploy.replicas: 2`, `ROUTER_MANAGER_PORTS`, сборка с `NEXUS_URL`/`PROTOS_VERSION` и
   `extra_hosts` как у device-service, `depends_on` на `db-migrator-router-manager`, `protos-publish`, Redis + Sentinel, `keycloak`,
-  healthcheck exec `healthcheck`), `router-emulator` (профиль `emulator`); все переменные plan.md в `.env.example`; цель
+  healthcheck exec `healthcheck`, `restart` из `*default-restart` — перезапуск после остановки, ADR-0025), `router-emulator` (профиль `emulator`); все переменные plan.md в `.env.example`; цель
   `rm-emulator-up` — `INF/docker-compose.yaml`, `.env.example`, `Makefile` (FR-021)
 - [ ] T036 Alloy: `discovery.dns` + `prometheus.scrape` с `job_name = "router-manager"` и `"router-emulator"`, `metrics_path = "/metrics"`;
   `loki.process` для `router-manager` — метка `level`, `trace_id` в structured metadata — `INF/config/alloy/config.alloy` (FR-022, FR-023)
-- [ ] T037 (R19) Сначала проверить на одноразовом Grafana 11.2.0: contact point без интеграций принимается провижинингом и
-  гасит отправку в `grafana-default-email`; не принимается — остановиться, запасной вариант R19. Затем
+- [ ] T037 (R19, R25) Сначала проверить на одноразовом Grafana 11.2.0: contact point без интеграций принимается провижинингом и
+  гасит отправку в `grafana-default-email`; не принимается — остановиться, запасной вариант R19; две строки `command_stuck` одной
+  команды дают один экземпляр оповещения. Затем
   `INF/config/grafana/provisioning/alerting/router-manager.yaml` (правило R18 дословно: интервал 10 с, `uid` источника `loki`,
   contact point, политика по `alertname=RouterManagerCommandStuck`) и монтирование каталога у `grafana` в Compose (FR-011)
 - [ ] T038 [P] Панель `INF/config/grafana/dashboards/router-manager.json` (`uid` `router-manager`): частота опросов, доля из кэша,

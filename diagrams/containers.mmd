@@ -132,7 +132,7 @@ flowchart LR
     orchestrator -- "C1. CreateCommand / GetCommand + сервисный JWT · gRPC" --> router_manager
     router -- "C2. PollCommand / ReportResult, подпись HMAC · gRPC (HTTP/2)" --> router_manager
     router_manager -- "C3. «Нет команды» и поколение роутера (Lua) · Redis master" --> redis
-    router_manager -- "C4. Выдача SKIP LOCKED, статусы, проход зависших · pgx" --> pg
+    router_manager -- "C4. Выдача SKIP LOCKED, статусы, зависшие + outbox событий,<br/>резерв одноразовости подписи · pgx" --> pg
     router_manager -. "C5. Ключи JWKS (кэш, обновление по kid) · HTTP" .-> keycloak
     camunda -- "Состояние процессов · JDBC" --> pg
     %% M: метрики (Alloy собирает и отправляет в Mimir; экспортёры скрейпит Alloy)

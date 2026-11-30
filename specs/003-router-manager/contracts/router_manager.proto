@@ -13,7 +13,9 @@ option java_package = "com.github.gluhov.iotplatform.router.v1";
 // Методы администратора: только сервисный токен Keycloak с аудиторией router-manager (ADR-0023).
 service RouterAdminService {
   // Сохраняет команду и только после фиксации в PostgreSQL отвечает. Повтор с тем же request_id для того же
-  // роутера возвращает уже созданную команду (идемпотентно). Роль commands.write.
+  // роутера возвращает уже существующую команду с её текущим статусом (created = false). Ошибка с причиной
+  // RESULT_UNKNOWN (google.rpc.ErrorInfo) — результат записи неизвестен, повторить с тем же request_id;
+  // COMMAND_NOT_CREATED — команда точно не создана (ADR-0027). Роль commands.write.
   rpc CreateCommand(CreateCommandRequest) returns (CreateCommandResponse);
   // Текущий статус команды. Роль commands.read.
   rpc GetCommand(GetCommandRequest) returns (GetCommandResponse);
@@ -84,12 +86,15 @@ message CreateCommandRequest {
   string router_id = 1;
   CommandType type = 2;
   map<string, string> params = 3;
-  // Ключ идемпотентности вызывающего; пусто — без защиты от повтора.
+  // Ключ идемпотентности вызывающего, обязателен: 1–128 символов [A-Za-z0-9._:-].
   string request_id = 4;
 }
 
 message CreateCommandResponse {
+  // Статус — из сохранённой записи: при повторе может быть SENT, SUCCESS или FAILED.
   Command command = 1;
+  // true — команда создана этим вызовом, false — возвращена существующая с тем же request_id.
+  bool created = 2;
 }
 
 message GetCommandRequest {

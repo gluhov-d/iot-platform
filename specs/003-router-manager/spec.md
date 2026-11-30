@@ -8,7 +8,7 @@
 оповещения Grafana (перечень — раздел router-manager в `docs/definition-of-done.md`).
 
 Как это устроено — [plan.md](plan.md), [data-model.md](data-model.md), [контракт](contracts/router_manager.proto),
-[ADR](../../docs/adr/README.md) (0020–0026); порядок реализации — [tasks.md](tasks.md); проверка на стенде —
+[ADR](../../docs/adr/README.md) (0020–0027); порядок реализации — [tasks.md](tasks.md); проверка на стенде —
 [quickstart.md](quickstart.md); результаты прототипов — [research.md](research.md).
 
 ## Clarifications
@@ -41,7 +41,7 @@
   микросекунды, research.md R17). Подменить итог в перехваченном запросе нельзя: подпись перестанет сходиться. Повтор
   закрывает одноразовость подписи: принятая подпись записывается в Redis `SET NX` на 120 с (вдвое больше окна ±60 с), второй
   такой же запрос — отказ (R23). Redis недоступен — проверка повтора пропускается и считается метрикой: опросы роутеров не
-  останавливаются из-за Redis. Ротация — два мастер-ключа по идентификатору
+  останавливаются из-за Redis (отменено ревью 2026-11-29: резервная проверка в PostgreSQL, см. сессию ниже). Ротация — два мастер-ключа по идентификатору
   ([ADR-0023](../../docs/adr/0023-router-authentication-hmac.md)).
 - Q: Где своя база router-manager? → A: база `iot_commands` на общем PostgreSQL платформы (она уже заложена в
   `POSTGRES_EXTRA_DBS`); сервис `postgres` переходит из профиля `platform` в базовый стенд; у сервиса своя роль
@@ -54,6 +54,31 @@
 - Q: Откуда Go-код берёт `.proto`? → A: из артефакта `protos` в Nexus с явной версией, как Java-сервисы берут avros;
   транспортные структуры только сгенерированные, сгенерированный код в Git не попадает
   ([ADR-0024](../../docs/adr/0024-protos-project.md)).
+
+### Session 2026-11-29 (ревью дизайна)
+
+- Q: Если экземпляр остановится между переводом команды в FAILED и записью события `command_stuck`, оповещения не будет?
+  → A: событие сохраняется в той же транзакции, что и смена статуса: проход зависших — одно выражение, которое переводит
+  команды в FAILED (`TIMEOUT`) и вставляет по строке в `router_command_events` (outbox). Отдельный цикл каждого экземпляра
+  берёт неотправленные события (`SKIP LOCKED`), пишет строку лога `command_stuck` и только потом отмечает `published_at`.
+  Остановка до отметки — событие уйдёт снова после перезапуска или другим экземпляром; дубль строки лога не даёт второго
+  оповещения: правило группирует по `command_id`. Оповещение по состоянию (Grafana читает базу сервиса) отвергнуто: другой
+  компонент получил бы доступ к данным сервиса ([ADR-0025](../../docs/adr/0025-stuck-commands-and-alert.md), research.md R25).
+- Q: При недоступном Redis проверка повтора подписи отключалась — перехваченный `PollCommand` можно было повторять? → A: нет,
+  теперь резервное хранилище одноразовости — PostgreSQL, общее для обоих экземпляров: таблица `router_auth_replay`,
+  `INSERT … ON CONFLICT DO NOTHING` (вставилось — первый раз, нет — повтор). Ошибка Redis переводит экземпляр в режим
+  PostgreSQL на `ROUTER_AUTH_REPLAY_TTL` после последней ошибки; в этом режиме проверяются оба хранилища, если Redis отвечает.
+  Недоступны оба — опрос всё равно невозможен (`UNAVAILABLE`). Решение «пропустить проверку со счётчиком» из сессии
+  2026-11-28 отменено ([ADR-0023](../../docs/adr/0023-router-authentication-hmac.md), research.md R23).
+- Q: Срок вызова `CreateCommand` истёк — команда точно не создана? → A: не обязательно: запись могла зафиксироваться, а ответ
+  потеряться. Сервис различает подтверждённый откат (ошибка возникла до отправки данных — `pgconn.SafeToRetry`, или
+  PostgreSQL сам отклонил выражение) — `UNAVAILABLE` с причиной `COMMAND_NOT_CREATED`, и неизвестный результат — `UNAVAILABLE`
+  или `DEADLINE_EXCEEDED` с причиной `RESULT_UNKNOWN`; истёкший срок на стороне клиента — тоже неизвестный результат. Для любого
+  неизвестного результата клиент повторяет вызов с прежним `request_id` и получает уже созданную команду. Поэтому `request_id`
+  обязателен ([ADR-0027](../../docs/adr/0027-idempotent-create-command.md), research.md R24).
+- Q: Повтор создания отвечал `status NEW`, хотя команда могла уже выполниться? → A: ответ всегда строится из прочитанной
+  записи — повтор после SUCCESS возвращает SUCCESS; поле `created` отличает новую команду (`true`) от существующей (`false`)
+  ([ADR-0027](../../docs/adr/0027-idempotent-create-command.md)).
 
 ## User Scenarios & Testing
 
@@ -95,7 +120,13 @@
 - Роутер ответил после TIMEOUT: статус остаётся FAILED (`TIMEOUT`), ответ `applied = false`; событие в логе и счётчик поздних ответов.
 - Ответ по команде в статусе NEW (роутер её не получал) — `FAILED_PRECONDITION`; по чужой или несуществующей команде — `NOT_FOUND`
   (не раскрывает, что команда есть у другого роутера).
-- `CreateCommand` повторён с тем же `request_id` для того же роутера (тайм-аут у вызывающего): возвращается уже созданная команда, вторая не создаётся.
+- `CreateCommand` повторён с тем же `request_id` для того же роутера (тайм-аут у вызывающего): возвращается уже созданная команда
+  с текущим статусом из базы (может быть уже SENT, SUCCESS или FAILED) и `created = false`, вторая не создаётся.
+- Срок `CreateCommand` истёк после отправки `INSERT` или соединение оборвалось: результат неизвестен (`RESULT_UNKNOWN`), клиент
+  повторяет с тем же `request_id`; ошибка до отправки или отказ самого PostgreSQL — команда точно не создана (`COMMAND_NOT_CREATED`).
+- Экземпляр остановился после перевода команды в FAILED, до записи `command_stuck` в лог: событие осталось в outbox, его
+  отправит следующий проход публикации (этот же экземпляр после перезапуска или другой).
+- Redis недоступен, пришёл повтор перехваченного запроса роутера: повтор ловит резервная проверка в PostgreSQL — `UNAUTHENTICATED`.
 - Redis недоступен в момент создания: команда сохранена, ответ OK; запись «нет команды» истекает сама (см. Clarifications).
 - Срок вызова истёк, пока шёл запрос в базу: запрос прерывается, ответ `DEADLINE_EXCEEDED`; команда, уже переведённая в SENT, — как потерянный ответ.
 - PostgreSQL недоступен: опрос из кэша «нет команды» отвечает, остальные вызовы — `UNAVAILABLE`; проход зависших пропускает такт.
@@ -130,11 +161,16 @@
   *Проверка*: `docker compose port router-manager 9090` отдаёт адрес, порт метрик на хосте не опубликован; `grpcurl … list` показывает
   `iotplatform.router.v1.RouterAdminService`, `RouterAgentService`, `grpc.health.v1.Health`.
 - **FR-004**: `CreateCommand`: проверка (`router_id` по шаблону data-model.md, тип не `UNSPECIFIED`, у `UPDATE_AGENT` непустой
-  `params.version`, у REBOOT параметров нет) → `INVALID_ARGUMENT`; команда со статусом NEW сохраняется в PostgreSQL, ответ —
-  только после фиксации; после фиксации поколение роутера в Redis меняется и запись «нет команды» удаляется; повтор с тем же
-  `request_id` возвращает ту же команду.
-  *Проверка*: unit — таблица проверок; IT — после ответа строка есть в базе, ключ `router:cmd:none:v1:{routerId}` удалён;
-  два вызова с одним `request_id` — один `command_id`, одна строка.
+  `params.version`, у REBOOT параметров нет, `request_id` обязателен) → `INVALID_ARGUMENT`; команда со статусом NEW сохраняется в
+  PostgreSQL, ответ — только после фиксации; после фиксации поколение роутера в Redis меняется и запись «нет команды» удаляется;
+  повтор с тем же `request_id` возвращает существующую команду с её текущим статусом из базы и `created = false`, новая —
+  `created = true`. Ошибка записи: подтверждённый откат (`pgconn.SafeToRetry` или ошибка PostgreSQL) — `UNAVAILABLE` с причиной
+  `COMMAND_NOT_CREATED`; иначе (срок истёк после отправки, обрыв) — `UNAVAILABLE`/`DEADLINE_EXCEEDED` с причиной `RESULT_UNKNOWN`
+  (`google.rpc.ErrorInfo`, ADR-0027).
+  *Проверка*: unit — таблица проверок и классификация ошибок записи; IT — после ответа строка есть в базе, ключ
+  `router:cmd:none:v1:{routerId}` удалён; два вызова с одним `request_id` — один `command_id`, одна строка, второй ответ
+  `created = false`; повтор после SUCCESS отвечает `SUCCESS`; срок истекает после фиксации (задержка ответа в тестовой обёртке) —
+  `RESULT_UNKNOWN`, повтор с тем же `request_id` возвращает команду; пустой `request_id` — `INVALID_ARGUMENT`.
 - **FR-005**: `GetCommand` возвращает команду со статусом, причиной отказа, текстом роутера и временем создания, выдачи и
   завершения; нет такой — `NOT_FOUND`.
   *Проверка*: IT по всем четырём статусам.
@@ -158,10 +194,14 @@
   в базе 1000 итоговых статусов.
 - **FR-010**: Проход зависших в каждом экземпляре каждые `ROUTER_STUCK_SCAN_INTERVAL`: команды SENT старше
   `ROUTER_COMMAND_SENT_TIMEOUT` переводятся в FAILED (`TIMEOUT`) пачками до `ROUTER_STUCK_SCAN_BATCH` с `SKIP LOCKED`
-  (research.md R2); на каждую — строка лога `event = command_stuck` с `command_id`, `router_id`, `command_type`, `sent_at` и
-  `+1` к `router_manager_commands_stuck_total`.
-  *Проверка*: unit прохода на заглушке часов и хранилища; IT — эмулятор с долей молчащих 1.0, срок 2 с: FAILED (`TIMEOUT`),
-  ровно одна строка `command_stuck` на команду при двух экземплярах.
+  (research.md R2), и в том же выражении на каждую вставляется событие `COMMAND_STUCK` в `router_command_events` (outbox,
+  data-model.md); `+1` к `router_manager_commands_stuck_total`. Публикация событий — отдельный цикл каждого экземпляра каждые
+  `ROUTER_EVENT_PUBLISH_INTERVAL`: неотправленные события пачкой до `ROUTER_EVENT_PUBLISH_BATCH` (`FOR UPDATE SKIP LOCKED`) →
+  строка лога `event = command_stuck` с `event_id`, `command_id`, `router_id`, `command_type`, `sent_at` → `published_at = now()`
+  в той же транзакции. Доставка «хотя бы один раз»: остановка до отметки — повтор строки, оповещение не дублируется (FR-011).
+  *Проверка*: unit прохода и публикации на заглушках; IT — эмулятор с долей молчащих 1.0, срок 2 с: FAILED (`TIMEOUT`), у каждой
+  такой команды есть событие (SQL), хотя бы одна строка `command_stuck` на команду при двух экземплярах; публикация, прерванная
+  после записи лога до отметки, — событие отправлено повторно, после «перезапуска» неотправленных событий нет.
 - **FR-011**: На каждую зависшую команду в Grafana срабатывает оповещение `RouterManagerCommandStuck` с меткой `command_id`:
   правило по Loki из research.md R18 (интервал 10 с), провижининг из репозитория; уведомления — в свой contact point
   (research.md R19).
@@ -186,8 +226,8 @@
   pgx получает этот `context`, go-redis создан с `ContextTimeoutEnabled` (предположение research.md R7, проверяет T021).
   *Проверка*: IT — опрос с дедлайном 300 мс при приостановленном Redis и медленном запросе (`pg_sleep` в тестовой обёртке)
   возвращает `DEADLINE_EXCEEDED` не позже чем через 400 мс.
-- **FR-015**: Своя база `iot_commands` на общем PostgreSQL, своя роль `router_manager` (только `SELECT, INSERT, UPDATE` на свои
-  таблицы), доступ pgx без ORM и без ShardingSphere-Proxy. Схема — миграции db-migrator (`IF NOT EXISTS`) в
+- **FR-015**: Своя база `iot_commands` на общем PostgreSQL, своя роль `router_manager` (`SELECT, INSERT, UPDATE` на
+  `router_commands` и `router_command_events`, `SELECT, INSERT, DELETE` на `router_auth_replay`), доступ pgx без ORM и без ShardingSphere-Proxy. Схема — миграции db-migrator (`IF NOT EXISTS`) в
   `services/db-migrator/src/main/resources/db/migration/router-manager/`, отдельный одноразовый запуск `db-migrator-router-manager`.
   *Проверка*: `make up` с пустыми томами — таблица и индексы есть, `has_table_privilege('router_manager','router_commands','delete')` = false;
   повторный `make up` миграции не меняет.
@@ -207,11 +247,14 @@
 - **FR-018**: Методы роутера принимают только подписанные запросы (ADR-0023): метаданные `x-router-id`, `x-router-ts`,
   `x-router-nonce`, `x-router-key-id`, `x-router-sig`; подпись покрывает метод, роутер, время, nonce и поля тела (строка —
   data-model.md); ключ роутера выводится из мастер-ключа `ROUTER_AUTH_KEYS[key-id]`; окно `ROUTER_AUTH_MAX_SKEW`; принятая
-  подпись одноразовая: `SET NX router:sig:v1:{routerId}:{sig}` на `ROUTER_AUTH_REPLAY_TTL`, уже есть — отказ; Redis недоступен —
-  запрос принимается, `router_manager_replay_check_skipped_total` +1; отказ — `UNAUTHENTICATED` без подробностей, причина — в лог.
-  *Проверка*: unit — таблица research.md R17 и подмена каждого поля тела; IT — эмулятор с неверным мастер-ключом, повтор
-  принятого запроса и `ReportResult` с изменённым `outcome` получают `UNAUTHENTICATED`; при приостановленном Redis опрос
-  проходит и счётчик растёт.
+  подпись одноразовая: `SET NX router:sig:v1:{routerId}:{sig}` на `ROUTER_AUTH_REPLAY_TTL`, уже есть — отказ. Ошибка Redis —
+  резервная проверка в PostgreSQL (`router_auth_replay`, `INSERT … ON CONFLICT DO NOTHING`), экземпляр остаётся в режиме
+  PostgreSQL `ROUTER_AUTH_REPLAY_TTL` после последней ошибки Redis и в нём проверяет оба хранилища; PostgreSQL тоже недоступен —
+  `UNAVAILABLE`. Отказ — `UNAUTHENTICATED` без подробностей, причина — в лог; `router_manager_replay_checks_total{store,result}`.
+  *Проверка*: unit — таблица research.md R17, подмена каждого поля тела, выбор хранилища по ошибкам Redis; IT — эмулятор с
+  неверным мастер-ключом, повтор принятого запроса и `ReportResult` с изменённым `outcome` получают `UNAUTHENTICATED`; при
+  приостановленном Redis повтор принятого запроса — тоже `UNAUTHENTICATED` (через PostgreSQL, в том числе на втором экземпляре),
+  обычный опрос проходит; после `unpause` повтор подписи, принятой в режиме PostgreSQL, отвергается.
 - **FR-019**: Ответы с ошибкой не раскрывают внутренности: код gRPC и короткий текст без SQL, стека и имён типов; паника
   обработчика — `INTERNAL`, сервис работает дальше.
   *Проверка*: unit перехватчика восстановления; IT — `GetCommand` с невалидным UUID — `INVALID_ARGUMENT` без текста pgx.
@@ -240,8 +283,9 @@
   (`source` = `cache` | `db`, `result` = `command` | `empty`),
   `router_manager_commands_created_total{type}`, `router_manager_commands{status}` (снимок по базе), `router_manager_command_dispatch_seconds`
   (создание → выдача), `router_manager_command_completion_seconds{outcome}` (выдача → ответ), `router_manager_commands_stuck_total{type}`,
-  `router_manager_cache_errors_total{op}`, `router_manager_late_reports_total`, `router_manager_replay_check_skipped_total`,
-  `router_manager_auth_failures_total{reason}`, `grpc_server_handled_total`/`grpc_server_handling_seconds`;
+  `router_manager_cache_errors_total{op}`, `router_manager_late_reports_total`, `router_manager_replay_checks_total{store,result}`
+  (`store` = `redis` | `postgres`, `result` = `accepted` | `replay` | `error`), `router_manager_events_pending` (неотправленные
+  события outbox), `router_manager_auth_failures_total{reason}`, `grpc_server_handled_total`/`grpc_server_handling_seconds`;
   без меток `router_id` и `command_id`.
   *Проверка*: `curl` метрик внутри сети — все имена есть; `make obs-check` проходит со всеми запросами новой панели.
 - **FR-023**: Логи JSON в stdout с `traceId`, `spanId`, `level`, `msg`, `event` → Alloy → Loki; тела запросов и метаданные
@@ -259,7 +303,8 @@
 - **FR-026**: Интеграционные тесты testcontainers-go (те же образы PostgreSQL, Redis, Keycloak, что на стенде), роутеры — эмулятор:
   полный путь до SUCCESS; отказ роутера; зависшая команда и событие оповещения; два экземпляра не выдают одну команду дважды;
   повторный опрос без команды не доходит до базы; выдача не позже третьего опроса; работа при остановленном Redis; методы
-  администратора без токена и с недостаточной ролью; неподписанный запрос роутера.
+  администратора без токена и с недостаточной ролью; неподписанный запрос роутера; повтор подписи при остановленном Redis;
+  событие зависшей команды переживает остановку экземпляра; повтор создания после неизвестного результата и после завершения.
   *Проверка*: `make rm-it` — все сценарии зелёные, имена тестов — в tasks.md.
 
 ### Дополнительно (необязательная часть)
@@ -274,6 +319,10 @@
 
 - **Команда** (`router_commands`): идентификатор, роутер, тип, параметры, ключ идемпотентности, статус, причина отказа, текст
   роутера, время создания, выдачи, завершения, кто создал (`client_id`). Владелец — router-manager.
+- **Событие команды** (`router_command_events`, outbox): идентификатор, команда, тип (`COMMAND_STUCK`), данные для оповещения,
+  время создания и отправки в лог. Пишется в одной транзакции со сменой статуса.
+- **Принятая подпись роутера**: в Redis (`router:sig:v1:…`) и, при сбое Redis, в PostgreSQL (`router_auth_replay`); живёт
+  `ROUTER_AUTH_REPLAY_TTL`.
 - **Запись «нет команды»** и **поколение роутера** — производные данные в Redis, источник истины — PostgreSQL.
 - **Роутер** — только идентификатор и выведенный ключ; реестра роутеров в этой части нет.
 
@@ -301,7 +350,7 @@
 
 - [ ] Сданы: `spec.md`, `plan.md`, `tasks.md`, `analyze-report.md`, диаграммы (`diagrams/context.mmd`, `containers.mmd`,
   `component-router-manager.mmd`, `rm-create-command-sequence.mmd`, `rm-poll-empty-sequence.mmd`,
-  `rm-poll-command-sequence.mmd`, `rm-stuck-command-sequence.mmd`), ADR `docs/adr/0020…0026`.
+  `rm-poll-command-sequence.mmd`, `rm-stuck-command-sequence.mmd`), ADR `docs/adr/0020…0027`.
 - [ ] Отчёт `analyze` без критических находок; дизайн принят до начала кода.
 
 Этап реализации:
