@@ -283,7 +283,7 @@ device-collector-service, проект avros и изменения в приём
 
 - [ ] Порядок старта в Docker Compose: Nexus, Kafka и Schema Registry → сверка схем и публикация avros → регистрация схем → `db-migrator` →
   `shardingsphere-proxy` → сервисы. Redis (`redis` → `redis-replica` → `redis-sentinel-1..3`) и Keycloak (realm `iot-platform`
-  импортируется из репозитория) от шардов не зависят и входят в базовый стенд; `device-service` ждёт `keycloak`, `redis`,
+  импортируется из репозитория) от шардов не зависят и входят в базовый стенд; `postgres` (база `iot_commands` router-manager) тоже входит в базовый стенд, без профиля `platform`; `device-service` ждёт `keycloak`, `redis`,
   `redis-sentinel-1..3`, `shardingsphere-proxy` в состоянии `service_healthy`. Каждый шаг ждёт успешного завершения предыдущего (`service_completed_successfully` или
   `service_healthy`), а не запуска контейнера. Проверки:
   - `make up` на чистом стенде (после `make clean`) завершается успешно; одноразовые задачи — `Exited (0)`;
@@ -306,7 +306,7 @@ device-collector-service, проект avros и изменения в приём
   `shardingsphere-proxy`), шарды PostgreSQL и их реплики (`postgres-exporter` v0.20.1 на каждый, job `postgres-shards`;
   отставание реплики - `pg_replication_lag_seconds`, `pg_stat_replication_pg_wal_lsn_diff`), Kafka (job `kafka`).
   Все цели профиля `observability`, которые опрашивает Alloy, — `up` (`make obs-check`); платформенный экспортёр `postgres`
-  относится к профилю `platform`, MinIO и failed-events-processor (job `failed-events-processor`) входят в базовый стенд.
+  относится к профилю `platform`, MinIO и failed-events-processor (job `failed-events-processor`) входят в базовый стенд; цели `router-manager` (базовый стенд) и `router-emulator` (профиль `emulator`) тоже должны быть `up` (раздел router-manager).
 - [ ] Дашборды в Grafana: «events-collector-service», «device-collector-service», «device-service» (`device-service.json`), «failed-events-processor», «MinIO», «Proxy и шарды реестра устройств»
   (`device-shards`), «Kafka» — панели получают данные (все запросы дашбордов возвращают ряды при нагрузке).
 - [ ] Логи всех компонентов в Loki: по каждому контейнеру стенда находятся строки (`{container="iot-…"}`); в логах
@@ -436,3 +436,12 @@ MinIO, оба сборщика), логи процессора в Loki, соде
 - Наблюдаемость: Alloy собирает метрики и логи `router-manager` и `router-emulator`; провижининг оповещений Grafana
   (`RouterManagerCommandStuck`) и панель router-manager.
 - Плановый Command Service на схемах заменён router-manager; связи Camunda и Device Gateway с командами убраны (ADR-0020).
+- Решения сессии 2026-11-30 (spec.md, Clarifications): резерв одноразовости подписи — одно выражение
+  `INSERT … ON CONFLICT (router_id, sig_hash) DO UPDATE … WHERE expires_at < now()`, роли `router_manager` выдан
+  `UPDATE` на `router_auth_replay` (миграция `V1__router_commands.sql`, ADR-0023, R23); оповещение без рассылки —
+  политика `RouterManagerCommandStuck` с интервалом тишины «всегда» (R19); провал подключения к PostgreSQL при создании —
+  «команда не создана» (`COMMAND_NOT_CREATED`, R24, ADR-0027).
+- Проверки: `make rm-test`, `make rm-coverage`, `make rm-it`, `make rm-quick-check` — порядок и требования в разделе 24 README.
+- Снимки стенда (раздел 24.10 README): панель router-manager при работающем эмуляторе —
+  `docs/screenshots/grafana-router-manager.png`; трасса опроса в Tempo — `docs/screenshots/tempo-trace-router-poll.png`;
+  сработавшее оповещение `RouterManagerCommandStuck` — `docs/screenshots/grafana-alert-router-manager-command-stuck.png`.

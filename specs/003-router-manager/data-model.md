@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS router_auth_replay (
     PRIMARY KEY (router_id, sig_hash)
 );
 CREATE INDEX IF NOT EXISTS router_auth_replay_expires_ix ON router_auth_replay (expires_at);
-GRANT SELECT, INSERT, DELETE ON router_auth_replay TO router_manager;
+GRANT SELECT, INSERT, UPDATE, DELETE ON router_auth_replay TO router_manager;
 ```
 
 Время — `now()` PostgreSQL, а не часы экземпляра: у двух экземпляров одни часы.
@@ -125,4 +125,4 @@ PostgreSQL во время сбоя, не проходит повторно ср
 
 ## Строка лога зависшей команды (источник оповещения)
 
-`{"level":"WARN","msg":"command stuck","event":"command_stuck","command_id":"…","router_id":"…","command_type":"REBOOT","sent_at":"…","traceId":"…"}`
+`{"level":"WARN","msg":"command stuck","event":"command_stuck","event_id":"…","command_id":"…","router_id":"…","command_type":"REBOOT","sent_at":"…","traceId":"…"}`

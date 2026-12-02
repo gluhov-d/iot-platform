@@ -101,14 +101,14 @@ infrastructure/config/grafana/provisioning/alerting/router-manager.yaml
 | Ответ на команду NEW | `FAILED_PRECONDITION` | `command not issued` |
 | PostgreSQL недоступен | `UNAVAILABLE` | `storage unavailable` |
 | Срок вызова истёк | `DEADLINE_EXCEEDED` | у `CreateCommand` — `ErrorInfo` `RESULT_UNKNOWN` |
-| `CreateCommand`: запись точно не выполнена (`pgconn.SafeToRetry`, ошибка PostgreSQL) | `UNAVAILABLE` | `ErrorInfo` `COMMAND_NOT_CREATED` (домен `router-manager.iotplatform`) |
+| `CreateCommand`: запись точно не выполнена (`pgconn.SafeToRetry`, провал подключения `*pgconn.ConnectError`, ошибка PostgreSQL) | `UNAVAILABLE` | `ErrorInfo` `COMMAND_NOT_CREATED` (домен `router-manager.iotplatform`) |
 | `CreateCommand`: результат записи неизвестен (обрыв после отправки) | `UNAVAILABLE` | `ErrorInfo` `RESULT_UNKNOWN` — повторить с тем же `request_id` |
 | Redis недоступен | нет ошибки | работа через базу, одноразовость подписи — через PostgreSQL; `router_manager_cache_errors_total`, `router_manager_replay_checks_total{store="postgres"}` |
 | Паника обработчика | `INTERNAL` | `internal error`; стек — в лог |
 
 ## Переменные окружения
 
-Значения — в `.env.example`; в Compose без значений по умолчанию. Секреты: `ROUTER_MANAGER_DB_PASSWORD`, `ROUTER_AUTH_KEYS`,
+Значения — в `.env.example`; в Compose без значений по умолчанию. Секреты: `ROUTER_MANAGER_DB_PASSWORD`, `REDIS_PASSWORD`, `ROUTER_AUTH_KEYS`,
 `ROUTER_MANAGER_CONSUMER_SECRET`, `ROUTER_MANAGER_READER_SECRET`.
 
 | Переменная | Стенд | Назначение |
@@ -118,6 +118,7 @@ infrastructure/config/grafana/provisioning/alerting/router-manager.yaml
 | `ROUTER_MANAGER_DB_URL` | `postgres://postgres:5432/iot_commands` | адрес базы без учётки |
 | `ROUTER_MANAGER_DB_USER` / `ROUTER_MANAGER_DB_PASSWORD` | `router_manager` / секрет | роль сервиса |
 | `ROUTER_DB_MAX_CONNS` / `ROUTER_DB_CONNECT_TIMEOUT` | `16` / `2s` | пул pgx |
+| `REDIS_SENTINEL_NODES` / `REDIS_SENTINEL_MASTER` / `REDIS_PASSWORD` | как у Java-сервисов платформы | общий Redis через Sentinel (`FailoverClient`, R8); переменные платформы, своих нет |
 | `ROUTER_REDIS_TIMEOUT` | `100ms` | dial/read/write go-redis |
 | `ROUTER_NEG_CACHE_ENABLED` / `ROUTER_NEG_CACHE_TTL` / `ROUTER_GEN_TTL` | `true` / `15s` / `1h` | негативный кэш |
 | `ROUTER_REQUEST_TIMEOUT` | `2s` | верхний срок обработки вызова |

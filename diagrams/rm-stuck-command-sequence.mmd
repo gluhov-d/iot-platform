@@ -49,7 +49,7 @@ sequenceDiagram
         GF->>LK: sum by (command_id) (count_over_time(… event = command_stuck [5m])) > 0
     end
     GF->>GF: один экземпляр оповещения на command_id — повторная строка его не удваивает
-    GF-->>A: оповещение «Команда … зависла: роутер мог не пережить команду»<br/>(contact point router-manager)
+    GF-->>A: оповещение «Команда … зависла: роутер мог не пережить команду»<br/>(экземпляр Alerting с command_id, без рассылки)
     A->>RM2: GetCommand(command_id) — FAILED, TIMEOUT,<br/>решение о новой команде — за администратором
     opt роутер всё-таки ответил позже
         R->>RM2: ReportResult(SUCCESS)
