@@ -1,0 +1,11 @@
+# Конфигурация buf для контрактов платформы (ADR-0024): lint STANDARD без исключений,
+# проверка совместимости WIRE_JSON против последнего релиза в Nexus.
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - WIRE_JSON

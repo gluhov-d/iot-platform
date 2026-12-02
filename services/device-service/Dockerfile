@@ -12,6 +12,7 @@ WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle gradle
 # settings.gradle.kts подключает все модули: для конфигурации нужны только их build-файлы
+COPY protos/build.gradle.kts protos/
 COPY avros/build.gradle.kts avros/
 COPY services/events-collector-service/build.gradle.kts services/events-collector-service/
 COPY services/db-migrator/build.gradle.kts services/db-migrator/

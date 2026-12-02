@@ -7,6 +7,9 @@
 !avros/**
 avros/build
 avros/.gradle
+!protos/**
+protos/build
+protos/.gradle
 !services/events-collector-service/**
 services/events-collector-service/build
 services/events-collector-service/.gradle
@@ -25,3 +28,8 @@ services/device-service/.gradle
 !services/failed-events-processor/**
 services/failed-events-processor/build
 services/failed-events-processor/.gradle
+!services/router-manager/**
+services/router-manager/internal/gen
+services/router-manager/coverage.out
+services/router-manager/bin
+services/router-manager/**/*.test
