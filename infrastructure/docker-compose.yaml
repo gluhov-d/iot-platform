@@ -48,7 +48,6 @@ services:
   # ---------------------------------------------------------------------------
   postgres:
     image: postgres:${POSTGRES_VERSION}
-    profiles: [platform]
     container_name: iot-postgres
     <<: *default-restart
     logging: *default-logging
@@ -62,13 +61,60 @@ services:
       - "${POSTGRES_PORT}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./init/postgres:/docker-entrypoint-initdb.d:ro
+      # Только файлы первичной инициализации: скрипт router-manager-db-init.sh не должен выполняться образом postgres
+      # (ему нужны переменные своей роли и он запускается отдельной задачей)
+      - ./init/postgres/01-init-databases.sh:/docker-entrypoint-initdb.d/01-init-databases.sh:ro
+      - ./init/postgres/02-schema.sql:/docker-entrypoint-initdb.d/02-schema.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 20s
+    networks: [iot-net]
+
+  # Одноразовая задача: база iot_commands и роль router_manager (research.md R22, ADR-0026).
+  # Идемпотентна при любом состоянии тома: база и роль создаются при отсутствии, пароль роли задаётся на каждом запуске
+  router-manager-db-init:
+    image: postgres:${POSTGRES_VERSION}
+    container_name: iot-router-manager-db-init
+    restart: "no"
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: ${POSTGRES_HOST}
+      POSTGRES_PORT: ${POSTGRES_PORT}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      ROUTER_MANAGER_DB_NAME: ${ROUTER_MANAGER_DB_NAME}
+      ROUTER_MANAGER_DB_USER: ${ROUTER_MANAGER_DB_USER}
+      ROUTER_MANAGER_DB_PASSWORD: ${ROUTER_MANAGER_DB_PASSWORD}
+    entrypoint: [ "/bin/sh", "/opt/init/router-manager-db-init.sh" ]
+    volumes:
+      - ./init/postgres/router-manager-db-init.sh:/opt/init/router-manager-db-init.sh:ro
+    networks: [ iot-net ]
+
+  # Миграции базы router-manager под владельцем базы (набор router-manager, ADR-0026); одноразовая задача.
+  # Не зависит от шардов и Schema Registry: база своя, на общем postgres
+  db-migrator-router-manager:
+    build:
+      context: ..
+      dockerfile: services/db-migrator/Dockerfile
+    image: iot-platform/db-migrator:${DB_MIGRATOR_IMAGE_TAG}
+    container_name: iot-db-migrator-router-manager
+    restart: "no"
+    logging: *default-logging
+    depends_on:
+      router-manager-db-init:
+        condition: service_completed_successfully
+    environment:
+      MIGRATION_SET: router-manager
+      DB_URL: jdbc:postgresql://${POSTGRES_HOST}:${POSTGRES_PORT}/${ROUTER_MANAGER_DB_NAME}
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
     networks: [iot-net]
 
   # ---------------------------------------------------------------------------
@@ -837,6 +883,129 @@ services:
     networks: [ iot-net ]
 
   # ---------------------------------------------------------------------------
+  # router-manager — выдача команд роутерам, приём результатов, зависшие команды (ADR-0020, ADR-0025).
+  # Два экземпляра без общего состояния (FR-016): без container_name, порты - диапазон. Метрики на хост не публикуются.
+  # Готовность - подкоманда healthcheck (образ distroless: нет shell, ADR-0025 / research.md R10)
+  # ---------------------------------------------------------------------------
+  router-manager:
+    build:
+      context: ..
+      dockerfile: services/router-manager/Dockerfile
+      # Контракт protos берётся из Nexus явной версией при сборке (ADR-0024); Nexus - хоста, как у device-service
+      args:
+        NEXUS_URL: "http://host.docker.internal:${NEXUS_PORT}"
+        PROTOS_VERSION: ${PROTOS_VERSION}
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+    image: iot-platform/router-manager:${ROUTER_MANAGER_IMAGE_TAG}
+    <<: *default-restart
+    logging: *default-logging
+    deploy:
+      replicas: 2
+    depends_on:
+      db-migrator-router-manager:
+        condition: service_completed_successfully
+      protos-publish:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      redis-sentinel-1:
+        condition: service_healthy
+      redis-sentinel-2:
+        condition: service_healthy
+      redis-sentinel-3:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      ROUTER_MANAGER_GRPC_PORT: ${ROUTER_MANAGER_GRPC_PORT}
+      ROUTER_MANAGER_METRICS_PORT: ${ROUTER_MANAGER_METRICS_PORT}
+      ROUTER_GRPC_REFLECTION: ${ROUTER_GRPC_REFLECTION}
+      ROUTER_MAX_CONCURRENT_STREAMS: ${ROUTER_MAX_CONCURRENT_STREAMS}
+      ROUTER_SHUTDOWN_TIMEOUT: ${ROUTER_SHUTDOWN_TIMEOUT}
+      ROUTER_REQUEST_TIMEOUT: ${ROUTER_REQUEST_TIMEOUT}
+      ROUTER_COMMAND_SENT_TIMEOUT: ${ROUTER_COMMAND_SENT_TIMEOUT}
+      # База iot_commands: адрес без учётки, учётка отдельно (роль router_manager, ADR-0026)
+      ROUTER_MANAGER_DB_URL: ${ROUTER_MANAGER_DB_URL}
+      ROUTER_MANAGER_DB_USER: ${ROUTER_MANAGER_DB_USER}
+      ROUTER_MANAGER_DB_PASSWORD: ${ROUTER_MANAGER_DB_PASSWORD}
+      ROUTER_DB_MAX_CONNS: ${ROUTER_DB_MAX_CONNS}
+      ROUTER_DB_CONNECT_TIMEOUT: ${ROUTER_DB_CONNECT_TIMEOUT}
+      # Redis - через Sentinel, переменные платформы (как у Java-сервисов)
+      REDIS_SENTINEL_NODES: ${REDIS_SENTINEL_NODES}
+      REDIS_SENTINEL_MASTER: ${REDIS_SENTINEL_MASTER}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      ROUTER_REDIS_TIMEOUT: ${ROUTER_REDIS_TIMEOUT}
+      ROUTER_NEG_CACHE_ENABLED: ${ROUTER_NEG_CACHE_ENABLED}
+      ROUTER_NEG_CACHE_TTL: ${ROUTER_NEG_CACHE_TTL}
+      ROUTER_GEN_TTL: ${ROUTER_GEN_TTL}
+      ROUTER_STUCK_SCAN_INTERVAL: ${ROUTER_STUCK_SCAN_INTERVAL}
+      ROUTER_STUCK_SCAN_BATCH: ${ROUTER_STUCK_SCAN_BATCH}
+      ROUTER_EVENT_PUBLISH_INTERVAL: ${ROUTER_EVENT_PUBLISH_INTERVAL}
+      ROUTER_EVENT_PUBLISH_BATCH: ${ROUTER_EVENT_PUBLISH_BATCH}
+      ROUTER_STATUS_SNAPSHOT_INTERVAL: ${ROUTER_STATUS_SNAPSHOT_INTERVAL}
+      # Подпись роутеров (ADR-0023): мастер-ключи и идентификатор текущего
+      ROUTER_AUTH_KEYS: ${ROUTER_AUTH_KEYS}
+      ROUTER_AUTH_CURRENT_KEY_ID: ${ROUTER_AUTH_CURRENT_KEY_ID}
+      ROUTER_AUTH_MAX_SKEW: ${ROUTER_AUTH_MAX_SKEW}
+      ROUTER_AUTH_REPLAY_TTL: ${ROUTER_AUTH_REPLAY_TTL}
+      # Токены администратора: iss - адрес с хоста (как в токенах), ключи подписи - внутри сети Compose (как у device-service)
+      KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI}
+      KEYCLOAK_JWK_SET_URI: ${KEYCLOAK_JWK_SET_URI}
+      KEYCLOAK_JWK_READ_TIMEOUT: ${KEYCLOAK_JWK_READ_TIMEOUT}
+      JWT_CLOCK_SKEW: ${JWT_CLOCK_SKEW}
+      ROUTER_MANAGER_AUDIENCE: ${ROUTER_MANAGER_AUDIENCE}
+      # Наблюдаемость: трассы OTLP gRPC в Alloy (профиль observability; без него трассы не доставляются), журнал JSON
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME}
+      LOG_LEVEL: ${LOG_LEVEL}
+    ports:
+      # Диапазон, а не один порт: каждая реплика получает свой порт хоста
+      - "${ROUTER_MANAGER_PORTS}:${ROUTER_MANAGER_GRPC_PORT}"
+    healthcheck:
+      test: ["CMD", "/app/router-manager", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks: [iot-net]
+
+  # ---------------------------------------------------------------------------
+  # router-emulator — флот эмулированных роутеров (FR-020): профиль emulator, make rm-emulator-up.
+  # Вызывает router-manager по dns:///router-manager:<порт> с round_robin (research.md R11): оба экземпляра получают нагрузку
+  # ---------------------------------------------------------------------------
+  router-emulator:
+    build:
+      context: ..
+      dockerfile: services/router-manager/emulator.Dockerfile
+      args:
+        NEXUS_URL: "http://host.docker.internal:${NEXUS_PORT}"
+        PROTOS_VERSION: ${PROTOS_VERSION}
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+    image: iot-platform/router-emulator:${ROUTER_MANAGER_IMAGE_TAG}
+    profiles: [emulator]
+    <<: *default-restart
+    logging: *default-logging
+    depends_on:
+      router-manager:
+        condition: service_healthy
+    environment:
+      EMULATOR_ROUTERS: ${EMULATOR_ROUTERS}
+      EMULATOR_POLL_INTERVAL: ${EMULATOR_POLL_INTERVAL}
+      EMULATOR_EXEC_DELAY: ${EMULATOR_EXEC_DELAY}
+      EMULATOR_FAILURE_RATE: ${EMULATOR_FAILURE_RATE}
+      EMULATOR_SILENT_RATE: ${EMULATOR_SILENT_RATE}
+      EMULATOR_ROUTER_PREFIX: ${EMULATOR_ROUTER_PREFIX}
+      EMULATOR_TARGET: ${EMULATOR_TARGET}
+      EMULATOR_METRICS_PORT: ${EMULATOR_METRICS_PORT}
+      # Подпись запросов: эмулятор знает мастер-ключ стенда и выводит ключи своих роутеров (ADR-0023)
+      ROUTER_AUTH_KEYS: ${ROUTER_AUTH_KEYS}
+      ROUTER_AUTH_CURRENT_KEY_ID: ${ROUTER_AUTH_CURRENT_KEY_ID}
+      ROUTER_AUTH_MAX_SKEW: ${ROUTER_AUTH_MAX_SKEW}
+    networks: [iot-net]
+
+  # ---------------------------------------------------------------------------
   # failed-events-processor — читает тему failed-events и кладёт каждую запись объектом в бакет MinIO (профиль не нужен).
   # 1-3 экземпляра одной группы: без container_name, порты - диапазон. Число экземпляров - deploy.replicas или
   # docker compose up -d --scale failed-events-processor=N (N не больше размера диапазона портов)
@@ -1047,6 +1216,28 @@ services:
     networks: [ iot-net ]
 
   # ---------------------------------------------------------------------------
+  # Публикация protos - одноразовая задача: проверяет контракты protobuf платформы (buf lint, buf breaking против
+  # последнего релиза в Nexus) и кладёт версию в Nexus. Версия уже в Nexus с теми же файлами - пропускает; с другими -
+  # ошибка. Сервисы собираются с явной версией из Nexus после неё. Schema Registry для protos не нужна
+  # ---------------------------------------------------------------------------
+  protos-publish:
+    build:
+      context: ..
+      dockerfile: protos/Dockerfile
+    image: iot-platform/protos-publish:${PROTOS_IMAGE_TAG}
+    container_name: iot-protos-publish
+    restart: "no"
+    logging: *default-logging
+    depends_on:
+      nexus-init:
+        condition: service_completed_successfully
+    environment:
+      NEXUS_URL: http://nexus:8081
+      NEXUS_PUBLISH_USER: ${NEXUS_PUBLISH_USER}
+      NEXUS_PUBLISH_PASSWORD: ${NEXUS_PUBLISH_PASSWORD}
+    networks: [ iot-net ]
+
+  # ---------------------------------------------------------------------------
   # MinIO — объектное хранилище (failed-events, Mimir, Loki, Tempo, копии); базовый стенд, без профиля
   # ---------------------------------------------------------------------------
   minio:
@@ -1203,6 +1394,8 @@ services:
       # Секреты клиентов realm подставляются из окружения контейнера (${...} в iot-platform-realm.json)
       DEVICE_SERVICE_CONSUMER_SECRET: ${DEVICE_SERVICE_CONSUMER_SECRET}
       DEVICE_SERVICE_READER_SECRET: ${DEVICE_SERVICE_READER_SECRET}
+      ROUTER_MANAGER_CONSUMER_SECRET: ${ROUTER_MANAGER_CONSUMER_SECRET}
+      ROUTER_MANAGER_READER_SECRET: ${ROUTER_MANAGER_READER_SECRET}
       JAVA_OPTS_APPEND: "-Xms256m -Xmx768m"
     ports:
       - "${KEYCLOAK_PORT}:8080"
@@ -1476,6 +1669,9 @@ services:
       MIMIR_PORT: ${MIMIR_PORT}
       # Management-порт device-service для сбора метрик (sys.env в config.alloy)
       DEVICE_SERVICE_MANAGEMENT_PORT: ${DEVICE_SERVICE_MANAGEMENT_PORT}
+      # Порты метрик router-manager и эмулятора по DNS-имени сервиса (sys.env в config.alloy)
+      ROUTER_MANAGER_METRICS_PORT: ${ROUTER_MANAGER_METRICS_PORT}
+      EMULATOR_METRICS_PORT: ${EMULATOR_METRICS_PORT}
     command:
       - "run"
       - "--server.http.listen-addr=0.0.0.0:12345"

@@ -90,6 +90,28 @@ loki.process "json_logs" {
     }
   }
 
+  // JSON-логи router-manager: уровень - метка, traceId - structured metadata (как у Java-сервисов выше).
+  // Метка service - имя сервиса Compose (router-manager). Поле event и command_id в строке остаются для запросов
+  // (| json | event="command_stuck"), в метки не выносятся: command_id - высокая кардинальность
+  stage.match {
+    selector = "{service=\"router-manager\"}"
+
+    stage.json {
+      expressions = {
+        level    = "level",
+        trace_id = "traceId",
+      }
+    }
+
+    stage.labels {
+      values = { level = "" }
+    }
+
+    stage.structured_metadata {
+      values = { trace_id = "" }
+    }
+  }
+
   forward_to = [loki.write.default.receiver]
 }
 
@@ -204,6 +226,41 @@ prometheus.relabel "outbox_candidate" {
   }
 
   forward_to = [prometheus.remote_write.mimir.receiver]
+}
+
+// router-manager и эмулятор роутеров (FR-022): все экземпляры по DNS-имени сервиса, порты метрик - из окружения.
+// Метки job - имя сервиса (router-manager, router-emulator), metrics_path /metrics. Метрики - в Mimir.
+discovery.dns "router_manager" {
+  names            = ["router-manager"]
+  type             = "A"
+  // sys.env отдаёт строку, порту нужно число
+  port             = encoding.from_json(sys.env("ROUTER_MANAGER_METRICS_PORT"))
+  refresh_interval = "15s"
+}
+
+discovery.dns "router_emulator" {
+  names            = ["router-emulator"]
+  type             = "A"
+  port             = encoding.from_json(sys.env("EMULATOR_METRICS_PORT"))
+  refresh_interval = "15s"
+}
+
+prometheus.scrape "router_manager" {
+  targets         = discovery.dns.router_manager.targets
+  job_name        = "router-manager"
+  metrics_path    = "/metrics"
+  scrape_interval = "5s"
+  scrape_timeout  = "5s"
+  forward_to      = [prometheus.remote_write.mimir.receiver]
+}
+
+prometheus.scrape "router_emulator" {
+  targets         = discovery.dns.router_emulator.targets
+  job_name        = "router-emulator"
+  metrics_path    = "/metrics"
+  scrape_interval = "5s"
+  scrape_timeout  = "5s"
+  forward_to      = [prometheus.remote_write.mimir.receiver]
 }
 
 // ------------------------------------------- экспортёры и сторонние компоненты

@@ -32,7 +32,7 @@ compose_env = $$($(COMPOSE) config --environment | sed -n 's/^$(1)=//p')
 
 # Одноразовые задачи: должны завершиться с кодом 0.
 # Все остальные сервисы из compose считаются долгоживущими и обязаны стать healthy.
-INIT_SERVICES := kafka-init minio-init nexus-init avros-publish schema-register clickhouse-init shard-replication-init db-migrator
+INIT_SERVICES := kafka-init minio-init nexus-init avros-publish protos-publish schema-register clickhouse-init shard-replication-init db-migrator router-manager-db-init db-migrator-router-manager
 # Долгоживущие сервисы без healthcheck (в образе нет shell, curl и wget): достаточно состояния running;
 # их готовность проверяют скрипты (mimir - make obs-check)
 NO_HEALTHCHECK_SERVICES := mimir
@@ -41,7 +41,7 @@ WAIT_TIMEOUT ?= 300
 .DEFAULT_GOAL := help
 .PHONY: help up up-obs nexus-up registry-up down stop start restart ps logs health urls pull build clean reset kafka-reset \
         psql redis-cli clickhouse-cli minio-check minio-ilm-expiry-check obs-check topics check check-local test integration-test coverage \
-        avros-up avros-check avros-release avros-bootstrap proxy-sql shard-of replication-status shard-backup shard-restore backup backup-list clickhouse-restore backup-check dcs-test dcs-it dcs-coverage dcs-quick-check ds-test ds-it ds-coverage ds-quick-check ds-client-check ds-client-release fep-quick-check failed-replay failed-replay-test schemas-register schemas
+        avros-up avros-check avros-release avros-bootstrap protos-check protos-up proxy-sql shard-of replication-status shard-backup shard-restore backup backup-list clickhouse-restore backup-check dcs-test dcs-it dcs-coverage dcs-quick-check ds-test ds-it ds-coverage ds-quick-check ds-client-check ds-client-release fep-quick-check failed-replay failed-replay-test schemas-register schemas rm-generate rm-test rm-coverage rm-it rm-emulator-up rm-quick-check
 
 ## ----------------------------------------------------------------- Справка
 help: ## Показать список команд
@@ -56,6 +56,7 @@ up: ## Поднять всю инфраструктуру (PROFILES=observabilit
 	@echo "==> Запуск инфраструктуры IoT Platform (профили: $(if $(PROFILES),$(PROFILES),базовый))"
 	@$(MAKE) --no-print-directory nexus-up
 	@$(MAKE) --no-print-directory avros-up
+	@$(MAKE) --no-print-directory protos-up
 	@$(COMPOSE) up -d --build --remove-orphans
 	@$(MAKE) --no-print-directory wait
 	@$(MAKE) --no-print-directory urls
@@ -321,6 +322,54 @@ avros-release: registry-up ## Релиз avros с хоста: совместим
 	@$(ROOT_DIR)/avros/scripts/publish.sh
 avros-bootstrap: registry-up ## Вернуть в Nexus выпущенные версии avros из git-тегов avros/v* (нужно, если сервис закреплён на старой версии)
 	@$(ROOT_DIR)/avros/scripts/bootstrap.sh
+## ----------------------------------------------------------------- protos
+protos-up: ## Проверить и опубликовать protos в Nexus одноразовой задачей compose (make up вызывает сам; нужен nexus-up)
+	@echo "==> protos: проверка совместимости, сборка и публикация в Nexus"
+	@$(COMPOSE) up -d --build protos-publish
+	@$(COMPOSE) wait protos-publish >/dev/null || { \
+	  echo "!!! protos-publish завершился с ошибкой:"; $(COMPOSE) logs --no-log-prefix --tail=30 protos-publish; exit 1; }
+	@$(COMPOSE) logs --no-log-prefix protos-publish | grep '^==>'
+protos-check: ## Проверить контракт protos без публикации: buf lint и buf breaking против последнего релиза в Nexus (нужен nexus-up)
+	@if [ -z "$$($(COMPOSE) ps --status running -q nexus)" ]; then \
+	  echo "!!! Nexus не запущен: сначала make nexus-up"; exit 1; fi
+	@$(COMPOSE) run --rm --build --no-deps -T protos-publish check
+## ----------------------------------------------------------------- router-manager (Go)
+# Go собирается и тестируется в контейнере golang; репозиторий монтируется по тому же абсолютному пути
+# (Testcontainers монтирует файлы относительно хоста). Тома кеша общие для Go-проектов платформы.
+RM_DIR          := $(ROOT_DIR)/services/router-manager
+RM_GO_IMAGE     := golang:1.26.11-bookworm
+# Адрес Nexus для генерации: по умолчанию Nexus стенда (NEXUS_PORT из .env); одноразовая проверка переопределяет
+# RM_NEXUS_URL=http://iot-rmtest-nexus:8081 RM_NETWORK=iot-rmtest-net
+RM_NEXUS_URL    ?= http://host.docker.internal:$(call compose_env,NEXUS_PORT)
+RM_PROTOS_VERSION ?= $(call compose_env,PROTOS_VERSION)
+RM_NETWORK      ?=
+RM_GO_RUN        = docker run --rm $(if $(RM_NETWORK),--network $(RM_NETWORK)) \
+                   -v $(ROOT_DIR):$(ROOT_DIR) -w $(RM_DIR) -e GOFLAGS=-buildvcs=false \
+                   -v iot-rm-gomod:/go/pkg/mod -v iot-rm-gobuild:/root/.cache/go-build -v iot-rm-gobin:/go/bin
+RM_GEN_IF_EMPTY  = if [ -z "$$(ls -A $(RM_DIR)/internal/gen 2>/dev/null)" ]; then $(MAKE) --no-print-directory rm-generate; fi
+rm-generate: ## Сгенерировать Go-код контракта в services/router-manager/internal/gen из protos-<версия> в Nexus (scripts/generate.sh)
+	@echo "==> router-manager: генерация из protos-$(RM_PROTOS_VERSION) (Nexus: $(RM_NEXUS_URL))"
+	@$(RM_GO_RUN) -e NEXUS_URL=$(RM_NEXUS_URL) -e PROTOS_VERSION=$(RM_PROTOS_VERSION) $(RM_GO_IMAGE) sh scripts/generate.sh
+rm-test: ## Unit-тесты router-manager с -race в контейнере golang (тестам не нужны PostgreSQL и Redis; сначала rm-generate, если internal/gen пуст)
+	@$(RM_GEN_IF_EMPTY)
+	@echo "==> router-manager: go test -race ./..."
+	@$(RM_GO_RUN) $(RM_GO_IMAGE) go test -race ./...
+rm-coverage: ## Покрытие строк пакетов домена, конфигурации, проверок и наблюдаемости ≥ 70 % (scripts/coverage.sh)
+	@$(RM_GEN_IF_EMPTY)
+	@echo "==> router-manager: покрытие строк (порог 70 %)"
+	@$(RM_GO_RUN) $(RM_GO_IMAGE) sh scripts/coverage.sh
+rm-it: ## Интеграционные тесты router-manager (тег integration, Testcontainers: нужен Docker с /var/run/docker.sock)
+	@$(RM_GEN_IF_EMPTY)
+	@echo "==> router-manager: go test -race -tags integration ./..."
+	@$(RM_GO_RUN) -v /var/run/docker.sock:/var/run/docker.sock $(RM_GO_IMAGE) go test -race -tags integration ./...
+rm-emulator-up: ## Поднять эмулятор роутеров (профиль emulator, образ собирается локально) и дождаться запуска; нужен работающий router-manager
+	@healthy=$$($(COMPOSE) ps --format '{{.Health}}' router-manager < /dev/null | grep -c '^healthy$$' || true); \
+	[ "$$healthy" -ge 1 ] || { echo "!!! router-manager не healthy: сначала make up"; exit 1; }
+	@echo "==> router-emulator: сборка и запуск (профиль emulator)"
+	@$(COMPOSE) --profile emulator up -d --build --wait --no-deps router-emulator
+	@$(COMPOSE) --profile emulator ps --format '{{.Service}} {{.State}}' router-emulator
+rm-quick-check: ## Быстрая проверка поднятого стенда router-manager: выдача и ответ, зависшая команда, оповещение, отказ без токена (scripts/quick-check.sh)
+	@$(RM_DIR)/scripts/quick-check.sh
 schemas-register: ## Зарегистрировать схемы avros в Schema Registry (FULL_TRANSITIVE) одноразовой задачей compose (Schema Registry поднимает сама)
 	@echo "==> Schema Registry: регистрация схем avros"
 	@$(COMPOSE) up -d --wait schema-registry >/dev/null
