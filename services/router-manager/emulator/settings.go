@@ -1,0 +1,54 @@
+package emulator
+
+import (
+	"errors"
+	"time"
+)
+
+// Settings — параметры флота (FR-020). Значения приходят из окружения программы cmd/router-emulator.
+type Settings struct {
+	// Routers — число роутеров флота; имена — Prefix + номер с 1.
+	Routers int
+	// Prefix — префикс идентификаторов роутеров (EMULATOR_ROUTER_PREFIX).
+	Prefix string
+	// PollInterval — пауза между опросами, если команд в ответе нет и more_pending не выставлен.
+	PollInterval time.Duration
+	// StartJitter — верхняя граница случайного сдвига старта каждого роутера: флот не бьёт пачкой.
+	StartJitter time.Duration
+	// ExecDelay — задержка исполнения команды перед ответом (EMULATOR_EXEC_DELAY).
+	ExecDelay time.Duration
+	// FailureRate — доля команд, на которые роутер отвечает FAILED; считается по всем командам.
+	FailureRate float64
+	// SilentRate — доля команд, на которые роутер молчит (команду получает, ответ не шлёт); по всем командам.
+	SilentRate float64
+	// Seed — зерно генератора решений; у каждого роутера свой поток: Seed + номер роутера.
+	Seed int64
+}
+
+// validate проверяет параметры до запуска флота.
+func (s Settings) validate() error {
+	switch {
+	case s.Routers <= 0:
+		return errors.New("emulator: число роутеров должно быть больше нуля")
+	case s.Prefix == "":
+		return errors.New("emulator: префикс идентификаторов роутеров пуст")
+	case s.PollInterval <= 0:
+		return errors.New("emulator: интервал опроса должен быть положительным")
+	case s.StartJitter < 0:
+		return errors.New("emulator: сдвиг старта не может быть отрицательным")
+	case s.ExecDelay < 0:
+		return errors.New("emulator: задержка исполнения не может быть отрицательной")
+	case !inUnit(s.FailureRate):
+		return errors.New("emulator: доля отказов вне [0, 1]")
+	case !inUnit(s.SilentRate):
+		return errors.New("emulator: доля молчания вне [0, 1]")
+	case s.FailureRate+s.SilentRate > 1:
+		return errors.New("emulator: доля отказов и доля молчания вместе больше 1")
+	}
+	return nil
+}
+
+// inUnit — число в [0, 1]; NaN не проходит.
+func inUnit(x float64) bool {
+	return x >= 0 && x <= 1
+}
