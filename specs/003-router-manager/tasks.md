@@ -299,7 +299,7 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 - [X] T065 (числа из прогона 2026-12-03 на рабочей копии: unit 460, покрытие 92,4 %, IT 62; T066 перепроверит на чистой копии) README (раздел «router-manager»: общий режим и `ROUTER_AUTH_MODE_POLL`, `command_stuck` вне `LOG_LEVEL`, роль в миграции,
   чистая копия) и `docs/definition-of-done.md`; числа тестов и покрытия — из отчётов сборки после T066 — `README.md`,
   `docs/definition-of-done.md` (FR-025)
-- [ ] T066 [Mac] Checkpoint фазы на чистой копии ветки (после пуша владельцем): `git clone` ветки в пустой каталог → `make rm-generate`,
+- [X] T066 [Mac] (выполнено 2026-12-03 на клоне коммита 20752c9: generate, rm-test `-count=1`, rm-coverage 92,4 %, vet, rm-it (62), make check, db-migrator:check, миграции V1–V2 с `rm-custom`; стенд `make up PROFILES=observability` под `COMPOSE_PROJECT_NAME=iot-rm66` с пустыми томами, `make rm-quick-check` — 7 шагов OK, повторный прогон миграций — `applied 0`; стенд и клон убраны. Ограничение чистого стенда: `device-service` привязан к `avros 1.4.0`, а `make up` публикует только текущую `1.5.0` — на пустом Nexus он не собирается, для проверки в Nexus проекта скопированы выпущенные артефакты из Nexus стенда) Checkpoint фазы на чистой копии ветки (после пуша владельцем): `git clone` ветки в пустой каталог → `make rm-generate`,
   `make rm-test`, `make rm-coverage`, `make rm-it` (`-count=1`), `./gradlew :services:db-migrator:check`, `make check`; одноразовая база
   с `ROUTER_MANAGER_DB_USER=rm-custom` (`router-manager-db-init`, `db-migrator-router-manager`): миграции V1–V2 проходят,
   `has_table_privilege('rm-custom', …)` выдано; затем `make up` с пустыми томами, `make rm-quick-check`, повторный `make up` миграции не меняет (FR-015, FR-018, FR-025)
