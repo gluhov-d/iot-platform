@@ -157,7 +157,7 @@ func routerInterceptor(t *testing.T, kr routerauth.Keyring) grpc.UnaryServerInte
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	guard := auth.NewReplayGuard(auth.ReplayConfig{TTL: 120 * time.Second},
-		&memReplay{seen: map[string]bool{}}, &memReplay{seen: map[string]bool{}}, realClock{}, nopReplayMetrics{}, logger)
+		&memReplay{seen: map[string]bool{}}, &memReplay{seen: map[string]bool{}}, nil, realClock{}, nopReplayMetrics{}, logger)
 	return auth.NewRouterInterceptor(kr, guard, realClock{}, logger)
 }
 

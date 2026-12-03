@@ -124,7 +124,9 @@ func TestReplayGuard_StoreErrorLogHasRequestTrace(t *testing.T) {
 			h.redis.setDown(tt.redisDown)
 			h.pg.setDown(tt.pgDown)
 			capture := &ctxCaptureHandler{}
-			guard := NewReplayGuard(ReplayConfig{TTL: replayTTL}, h.redis, h.pg, h.clock, h.metrics, slog.New(capture))
+			guard := NewReplayGuard(ReplayConfig{TTL: replayTTL, ModePoll: testModePoll}, h.redis, h.pg, h.modes, h.clock, h.metrics, slog.New(capture))
+			guard.setSleep(noSleep)
+			guard.RefreshMode(context.Background())
 			ic := NewRouterInterceptor(h.keyring, guard, h.clock, slog.New(&ctxCaptureHandler{}))
 			_, err := h.sendPoll(ic, spanContext(metaContext(h.signedPoll(t))))
 			if tt.wantErr {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/gluhov-d/iot-platform/services/router-manager/internal/domain/model"
 	"github.com/gluhov-d/iot-platform/services/router-manager/internal/domain/port"
@@ -41,15 +42,17 @@ func (p *EventPublisher) Tick(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// SlogEventLog пишет строку command_stuck в лог (JSON, traceId добавляет обработчик из контекста).
-// Формат — data-model.md, «Строка лога зависшей команды».
+// SlogEventLog пишет строку command_stuck через обработчик событий (не зависит от LOG_LEVEL, traceId добавляет обработчик
+// из контекста). Формат — data-model.md, «Строка лога зависшей команды». Ошибка записи возвращается: событие остаётся
+// в outbox и уйдёт в следующем такте.
 type SlogEventLog struct {
-	Logger *slog.Logger
+	Handler slog.Handler
 }
 
 // WriteStuck пишет одну строку command_stuck.
 func (l SlogEventLog) WriteStuck(ctx context.Context, ev model.Event) error {
-	l.Logger.LogAttrs(ctx, slog.LevelWarn, "command stuck",
+	rec := slog.NewRecord(time.Now(), slog.LevelWarn, "command stuck", 0)
+	rec.AddAttrs(
 		slog.String("event", "command_stuck"),
 		slog.String("event_id", ev.ID),
 		slog.String("command_id", ev.CommandID),
@@ -57,5 +60,8 @@ func (l SlogEventLog) WriteStuck(ctx context.Context, ev model.Event) error {
 		slog.String("command_type", string(ev.CommandType)),
 		slog.Time("sent_at", ev.SentAt),
 	)
+	if err := l.Handler.Handle(ctx, rec); err != nil {
+		return fmt.Errorf("запись command_stuck: %w", err)
+	}
 	return nil
 }

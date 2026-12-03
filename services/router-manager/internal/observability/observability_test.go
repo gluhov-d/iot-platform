@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -94,6 +95,44 @@ func TestLogLevelFromConfig(t *testing.T) {
 	}
 	if rec := decodeLine(t, lines[0]); rec["msg"] != "на пороге" {
 		t.Fatalf("msg = %v, want «на пороге»", rec["msg"])
+	}
+}
+
+// Строка событий записывается при любом LOG_LEVEL: обработчик событий не зависит от уровня общего журнала.
+func TestEventHandlerWritesWarnRegardlessOfLogLevel(t *testing.T) {
+	var common bytes.Buffer
+	NewLogger(&common, "ERROR").Warn("ниже порога общего журнала")
+	if common.Len() != 0 {
+		t.Fatalf("общий журнал при ERROR пишет WARN: %q", common.String())
+	}
+
+	var buf bytes.Buffer
+	slog.New(NewEventHandler(&buf)).LogAttrs(context.Background(), slog.LevelWarn, "command stuck",
+		slog.String("event", "command_stuck"), slog.String("command_id", "cmd-1"))
+
+	rec := decodeLine(t, buf.String())
+	if rec["level"] != "WARN" || rec["msg"] != "command stuck" {
+		t.Fatalf("level/msg = %v/%v, want WARN/«command stuck»", rec["level"], rec["msg"])
+	}
+	if rec["event"] != "command_stuck" || rec["command_id"] != "cmd-1" {
+		t.Fatalf("поля = %v, want event=command_stuck, command_id=cmd-1", rec)
+	}
+}
+
+func TestEventHandlerAddsTraceFieldsFromContext(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	var buf bytes.Buffer
+	ctx, span := tp.Tracer("test").Start(context.Background(), "publish")
+	slog.New(NewEventHandler(&buf)).WarnContext(ctx, "command stuck")
+	span.End()
+
+	sc := span.SpanContext()
+	rec := decodeLine(t, buf.String())
+	if rec["traceId"] != sc.TraceID().String() || rec["spanId"] != sc.SpanID().String() {
+		t.Fatalf("traceId/spanId = %v/%v, want %s/%s", rec["traceId"], rec["spanId"], sc.TraceID(), sc.SpanID())
 	}
 }
 

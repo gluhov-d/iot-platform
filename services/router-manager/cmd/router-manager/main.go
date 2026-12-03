@@ -150,8 +150,13 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 		NegCacheTTL:     cfg.NegCache.TTL,
 		GenTTL:          cfg.NegCache.GenTTL,
 	})
-	guard := auth.NewReplayGuard(auth.ReplayConfig{TTL: cfg.Auth.ReplayTTL},
-		redisad.NewReplay(rdb), pgad.NewReplayStore(pool), clock, metrics, logger)
+	modes := pgad.NewModeStore(pool)
+	guard := auth.NewReplayGuard(auth.ReplayConfig{TTL: cfg.Auth.ReplayTTL, ModePoll: cfg.Auth.ModePoll},
+		redisad.NewReplay(rdb), pgad.NewReplayStore(pool), modes, clock, metrics, logger)
+	// Отметка режима читается до приёма вызовов; её недоступность — не ошибка запуска: режим считается включённым.
+	startCtx, cancelStart := context.WithTimeout(ctx, cfg.RequestTimeout)
+	guard.RefreshMode(startCtx)
+	cancelStart()
 
 	srv := rgrpc.NewServer(rgrpc.Options{
 		Admin:                cmds,
@@ -186,9 +191,9 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 	loopCtx, stopLoops := context.WithCancel(context.Background())
 	var loops sync.WaitGroup
 	stuck := service.NewStuckScanner(repo, metrics, logger, cfg.CommandSentTimeout, cfg.Stuck.ScanBatch)
-	publisher := service.NewEventPublisher(events, service.SlogEventLog{Logger: logger}, logger, cfg.Events.PublishBatch)
+	publisher := service.NewEventPublisher(events, service.SlogEventLog{Handler: observability.NewEventHandler(stdout)}, logger, cfg.Events.PublishBatch)
 	snapshot := service.NewSnapshot(repo, events, metrics, logger)
-	loops.Add(3)
+	loops.Add(4)
 	go every(loopCtx, &loops, cfg.Stuck.ScanInterval, "зависшие", logger, func(c context.Context) error {
 		_, err := stuck.Tick(c)
 		return err
@@ -198,6 +203,10 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 		return err
 	})
 	go every(loopCtx, &loops, cfg.Observability.StatusSnapshotInterval, "снимок", logger, snapshot.Tick)
+	go every(loopCtx, &loops, cfg.Auth.ModePoll, "режим", logger, func(c context.Context) error {
+		guard.RefreshMode(c)
+		return nil
+	})
 
 	errc := make(chan error, 2)
 	go func() {

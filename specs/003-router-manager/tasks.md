@@ -6,7 +6,7 @@
 Формат: `- [ ] TNNN [P?] [Mac?] действие — файлы (требования)`. `[P]` — можно параллельно: другие файлы, нет зависимости от
 незавершённых задач. Тест пишется раньше кода, который он проверяет, и сначала падает. **ЧЕЛОВЕК** — шаг выполняет человек:
 исполнитель останавливается и ждёт. `(Rn)` — задача проверяет предположение research.md: не подтвердилось — остановиться и
-сообщить. Решения со статусом «Проверено» (R1–R6, R8–R14, R16–R18) записаны в задачах как требования; R7, R15 и R24 (частично), R19–R23, R25
+сообщить. Решения со статусом «Проверено» (R1–R6, R8–R14, R16–R18) записаны в задачах как требования; R7, R15 и R24 (частично), R19–R23, R25–R27
 проверяют задачи с пометкой `(Rn)`.
 
 **Место выполнения.** Go-сборка и тесты — в контейнере `golang:1.26.11-bookworm` (`docker run`, тома `iot-rm-gomod`,
@@ -16,7 +16,7 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 
 **Пакеты для исполнителей.** Файлы пакетов не пересекаются; `docker-compose.yaml`, `.env.example`, `Makefile` в каждый момент
 правит один владелец, по порядку P1 → P2 → P3 → P7. Пакеты P4, P5, P6 их не трогают: новые переменные называют в отчёте (имена
-уже в plan.md). Порядок: P1 → P2 ‖ P3 → P4 ‖ P5 → P6 → P7 → P8 (необязательно) → converge. Отчёт исполнителя: изменённые файлы,
+уже в plan.md). Порядок: P1 → P2 ‖ P3 → P4 ‖ P5 → P6 → P7 → P8 (необязательно) → P10 (ревью реализации) → P9 (converge). Отчёт исполнителя: изменённые файлы,
 отмеченные `[X]`, RED → GREEN, число тестов из `go test -json` (`"Action":"pass"` по тестам) или `build/test-results`, вывод
 команд Checkpoint, «не проверено».
 
@@ -233,18 +233,88 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 
 ## Phase 9: Приёмка и converge
 
-- [ ] T048 [Mac] Checkpoint всех фаз на стенде владельца: `make protos-check`, `make rm-test`, `make rm-coverage`, `make rm-it`,
+- [ ] T048 [Mac] После фазы 10, на стенде из чистой копии ветки PR: Checkpoint всех фаз: `make protos-check`, `make rm-test`, `make rm-coverage`, `make rm-it`,
   `./gradlew :services:db-migrator:test`, `make check`, `make up` с пустыми томами, `make rm-quick-check`, `make obs-check` (SC-001…SC-005)
-- [ ] T049 `converge` до `Converged`; результат — раздел «Результат converge» ниже
+- [ ] T049 `converge` до `Converged` после T048 (замечание ревью реализации 2026-12-03: статус и результат записываются, не «не выполнялся»);
+  результат — раздел «Результат converge» ниже
+
+## Phase 10: Правки по ревью реализации (PR #9)
+
+Ревью реализации 2026-12-03 — пять замечаний. Найдено: (1) правило `.gitignore` `out/` скрывает `RM/internal/adapter/out/{postgres,redis}`
+(14 исходников не в Git; приёмка шла на рабочей копии); (2) режим PostgreSQL проверки одноразовости подписи хранится в памяти
+экземпляра — подпись, принятая только в PostgreSQL, проходит повторно на соседнем и перезапущенном экземпляре (ADR-0023
+принимал это как ограничение); (3) строка `command_stuck` зависит от `LOG_LEVEL`, а `WriteStuck` не возвращает ошибку записи;
+(4) `GRANT` миграции выдаёт права литералу `router_manager`, роль создаётся из `ROUTER_MANAGER_DB_USER`; (5) `converge` не выполнялся.
+Решения человека 2026-12-03: режим PostgreSQL — общая отметка в PostgreSQL (R27); роль в миграции — плейсхолдер Flyway, правка
+применённого V1 с пересчётом контрольной суммы на стенде владельца (R26). Порядок: от малых замечаний к большому; тест
+раньше кода и сначала падает; `(Rn)` — первыми. Решения — в spec.md (сессия 2026-12-03), ADR-0023, ADR-0025, ADR-0026.
+
+- [X] T050 `.gitignore`: заменить `out/` и исключения `!**/src/main/**/out/`, `!**/src/test/**/out/` на `/out/` и `/services/*/out/`
+  (каталоги артефактов IDE); `git check-ignore -v` пуст для `RM/internal/adapter/out/postgres/repository.go` и
+  `RM/internal/adapter/out/redis/cache.go`, непуст для `out/x` и `services/db-migrator/out/x` — `.gitignore` (FR-025)
+- [X] T051 `git status --short -uall RM/internal/adapter/out` показывает 14 файлов `??` (postgres 7, redis 7), `git status --ignored` не
+  показывает `.go` под `RM/`, кроме `RM/internal/gen/` и `RM/coverage.out`; индексирует и коммитит человек — `.gitignore` (FR-025)
+- [X] T052 Тест до кода (RED на старом коде): `RM/internal/observability/observability_test.go` — строка события записана при
+  `LOG_LEVEL=ERROR`, `traceId` из контекста есть; `RM/internal/domain/service/event_publisher_test.go` — `WriteStuck` над писателем с
+  ошибкой возвращает её, `Tick` откатывает событие (остаётся неотправленным), число записанных строк при уровне `ERROR` = числу событий (FR-010)
+- [X] T053 Код: отдельный обработчик строк событий без отсечения по уровню (`NewEventHandler`), `SlogEventLog` над `slog.Handler`
+  вызывает `Handle` и возвращает его ошибку — `RM/internal/observability/log.go`, `RM/internal/domain/service/event_publisher.go`,
+  `RM/cmd/router-manager/main.go`, `RM/it/harness_instance_test.go` (FR-010)
+- [X] T054 IT: `RM/it/stuck_test.go` `TestStuckCommandLoggedAtErrorLevel` — экземпляр с `LOG_LEVEL=ERROR` (уровень задаёт harness): молчащий
+  роутер, на каждую зависшую команду в журнале экземпляра есть строка `command_stuck` с её `command_id` — `RM/it/stuck_test.go`,
+  `RM/it/harness_instance_test.go` (FR-010, FR-011)
+- [X] T055 (R26) Проверить на одноразовой PostgreSQL 16 и Flyway 12.11.0 подстановку `placeholders` в `GRANT … TO "${router_manager_role}"`:
+  имя роли с `-` и заглавными буквами, нет значения, контрольная сумма считается по тексту до подстановки; результат — research.md R26 —
+  scratch-проект вне репозитория (FR-015)
+- [X] T056 Тест до кода (RED на старом коде): `DBM/src/test/java/com/github/gluhov/iotplatform/dbmigrator/MigrationTargetTest.java` — цель
+  набора `router-manager` несёт плейсхолдер `router_manager_role` из `ROUTER_MANAGER_DB_USER`; без переменной —
+  `IllegalArgumentException` с `ROUTER_MANAGER_DB_USER is not set`; набор `devices` без изменений (FR-015)
+- [X] T057 Код: `DBM/src/main/java/com/github/gluhov/iotplatform/dbmigrator/MigrationTarget.java` (плейсхолдеры цели),
+  `DBM/src/main/java/com/github/gluhov/iotplatform/dbmigrator/DbMigrator.java` (передаёт их в Flyway),
+  `DBM/src/main/resources/db/migration/router-manager/V1__router_commands.sql` (GRANT на плейсхолдер, шапка соответствует тексту),
+  `INF/docker-compose.yaml` (`ROUTER_MANAGER_DB_USER` у `db-migrator-router-manager`),
+  `RM/internal/adapter/out/postgres/helpers_it_test.go`, `RM/it/harness_instance_test.go` (подставляют имя роли при чтении V1) (FR-015)
+- [X] T058 **ЧЕЛОВЕК** (стоп до слова владельца) Пересчитать контрольную сумму V1 в `flyway_schema_history` на стенде владельца без
+  пересоздания томов (`flyway_checksum.py`), затем повторный `db-migrator-router-manager` — «up to date», `validate` без ошибки;
+  исключение из правила AGENTS.md о применённых миграциях — по решению владельца 2026-12-03 (FR-015)
+- [X] T059 Тест до кода (RED на старом коде, (R27)): `RM/internal/adapter/in/grpc/auth/replay_guard_test.go` — отметка режима
+  записывается до записи в резерв; пауза `1,5 ×` интервал при выключенном режиме; режим читается из отметки, а не из памяти экземпляра;
+  устаревшее чтение (три интервала) и чтение до старта включают режим; вне режима и при исправном Redis обращений к PostgreSQL нет;
+  экземпляр без ошибок Redis в режиме проверяет оба хранилища (FR-018)
+- [X] T060 Тест до кода: IT адаптера `RM/internal/adapter/out/postgres/mode_it_test.go` — `Activate` ставит `pg_until` по часам PostgreSQL,
+  повторный вызов не уменьшает его, `Active` возвращает остаток, нет строки — режим выключен (FR-018)
+- [X] T061 Тест до кода (RED на старом коде, (R27)): `RM/it/replay_modes_test.go` `TestReplayConsistentAcrossInstances` — два экземпляра;
+  подтесты `redis_unreachable_for_first_instance` (у первого экземпляра оборван прокси Redis: подпись принята через PostgreSQL, повтор
+  на втором с рабочим Redis — `UNAUTHENTICATED`), `redis_paused_then_restored` (`pause` Redis, принять подпись, `unpause`, повтор на
+  экземпляре, не видевшем сбоя), `restarted_instance` (новый экземпляр после принятия подписи); каждый сценарий ×5 подряд; запросы
+  чтения отметки не входят в счёт SQL теста `TestRepeatedEmptyPollSkipsDatabase` (FR-018, FR-012)
+- [X] T062 Миграция `DBM/src/main/resources/db/migration/router-manager/V2__router_auth_replay_mode.sql` — таблица
+  `router_auth_replay_mode` и `GRANT` на плейсхолдер (`IF NOT EXISTS`) (FR-018)
+- [X] T063 Код: `RM/internal/adapter/out/postgres/mode.go` (`Activate`, `Active`), `RM/internal/adapter/in/grpc/auth/replay_guard.go` (порт
+  `ModeStore`, фоновое чтение, пауза, устаревшее чтение), `RM/internal/config/config.go` и `config_test.go` (`ROUTER_AUTH_MODE_POLL`,
+  отказ запуска при `1,5 ×` интервал не меньше половины `ROUTER_REQUEST_TIMEOUT`), `RM/cmd/router-manager/main.go` (цикл чтения),
+  `INF/docker-compose.yaml`, `.env.example` (`ROUTER_AUTH_MODE_POLL=500ms`) — владелец compose и `.env.example` — этот пакет (FR-018)
+- [X] T064 Диаграммы: `diagrams/rm-poll-empty-sequence.mmd` (отметка до резерва, пауза, фоновое чтение, общий режим),
+  `diagrams/component-router-manager.mmd` (`router_auth_replay_mode`); перерендерить PNG и просмотреть (FR-018)
+- [X] T065 (числа из прогона 2026-12-03 на рабочей копии: unit 460, покрытие 92,4 %, IT 62; T066 перепроверит на чистой копии) README (раздел «router-manager»: общий режим и `ROUTER_AUTH_MODE_POLL`, `command_stuck` вне `LOG_LEVEL`, роль в миграции,
+  чистая копия) и `docs/definition-of-done.md`; числа тестов и покрытия — из отчётов сборки после T066 — `README.md`,
+  `docs/definition-of-done.md` (FR-025)
+- [ ] T066 [Mac] Checkpoint фазы на чистой копии ветки (после пуша владельцем): `git clone` ветки в пустой каталог → `make rm-generate`,
+  `make rm-test`, `make rm-coverage`, `make rm-it` (`-count=1`), `./gradlew :services:db-migrator:check`, `make check`; одноразовая база
+  с `ROUTER_MANAGER_DB_USER=rm-custom` (`router-manager-db-init`, `db-migrator-router-manager`): миграции V1–V2 проходят,
+  `has_table_privilege('rm-custom', …)` выдано; затем `make up` с пустыми томами, `make rm-quick-check`, повторный `make up` миграции не меняет (FR-015, FR-018, FR-025)
+
+**Checkpoint**: чистая копия ветки собирается (`make rm-test`), все тесты фазы падали на прежнем коде и проходят; `make rm-it` зелёный;
+миграции проходят с произвольным именем роли; переменная `ROUTER_AUTH_MODE_POLL` назначена в `.env.example`; `converge` — Phase 9.
 
 ## Результат converge
 
-Не выполнялся.
+Не выполнялся. Ревью реализации PR #9 (2026-12-03) снято в фазу 10 (T050–T066); статус — «не Converged, ждёт фазу 10 и T048–T049».
 
 ## Dependencies & Execution Order
 
 T001–T004 → T005 (ЧЕЛОВЕК) → T011 (генерация берёт protos 1.0.0 из Nexus). P2 (T006–T010) параллельно P3 (T012–T018). P4 после P3
-и T008. P5 после T015. P6 после P4, P5 и T010. P7 после P6. Внутри фаз — тест раньше кода. T042 — после T040.
+и T008. P5 после T015. P6 после P4, P5 и T010. P7 после P6. Внутри фаз — тест раньше кода. T042 — после T040. P10 после P7: T050 → T051; T052 → T053 → T054; T055 → T056 → T057 → T058 (после слова владельца); T059, T060, T061 → T062 → T063 → T064; T065 → T066 после всех; Phase 9 — после P10 и пуша.
 
 ## Implementation Strategy
 

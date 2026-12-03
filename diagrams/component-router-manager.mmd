@@ -16,7 +16,7 @@ flowchart LR
         subgraph grpcin["adapter/in/grpc"]
             icpt["Перехватчики: recovery → срок<br/>min(срок клиента, ROUTER_REQUEST_TIMEOUT) →<br/>проверка вызывающего"]
             jwt["auth/jwt: keyfunc + jwt/v5<br/>RS256, iss, exp, aud = router-manager,<br/>client_id без sid, роли commands.*<br/>строгий старт: без JWKS не стартует"]
-            hmac["auth/router: x-router-id, -ts, -nonce, -key-id, -sig<br/>подпись метода, роутера, времени и тела;<br/>K_r из мастер-ключа, окно ±60 с, hmac.Equal;<br/>одноразовость: SET NX router:sig:v1 (120 с),<br/>при сбое Redis — router_auth_replay в PostgreSQL"]
+            hmac["auth/router: x-router-id, -ts, -nonce, -key-id, -sig<br/>подпись метода, роутера, времени и тела;<br/>K_r из мастер-ключа, окно ±60 с, hmac.Equal;<br/>одноразовость: SET NX router:sig:v1 (120 с),<br/>при сбое Redis — router_auth_replay в PostgreSQL,<br/>режим общий для экземпляров: router_auth_replay_mode,<br/>фоновое чтение раз в ROUTER_AUTH_MODE_POLL"]
             adminsrv["RouterAdminService<br/>CreateCommand · GetCommand"]
             agentsrv["RouterAgentService<br/>PollCommand · ReportResult"]
             health["grpc.health.v1 · reflection (стенд)"]
@@ -25,11 +25,11 @@ flowchart LR
             model["model: Command, переходы статусов<br/>NEW → SENT → SUCCESS / FAILED, проверки полей"]
             service["service: CommandService<br/>опрос: кэш → выдача → «нет команды» с поколением;<br/>создание: фиксация → поколение; ответ: итог не меняется"]
             stuck["service: StuckScanner<br/>каждые ROUTER_STUCK_SCAN_INTERVAL: SENT старше<br/>ROUTER_COMMAND_SENT_TIMEOUT → FAILED (TIMEOUT)<br/>и событие COMMAND_STUCK в outbox — одной транзакцией"]
-            publisher["service: EventPublisher<br/>каждые ROUTER_EVENT_PUBLISH_INTERVAL: неотправленные события<br/>(SKIP LOCKED) → лог command_stuck → published_at"]
+            publisher["service: EventPublisher<br/>каждые ROUTER_EVENT_PUBLISH_INTERVAL: неотправленные события<br/>(SKIP LOCKED) → лог command_stuck (вне LOG_LEVEL, ошибка записи — откат) → published_at"]
             ports["port: CommandRepository, EventOutbox, NegativeCache,<br/>Metrics, Clock"]
         end
         subgraph out["adapter/out"]
-            repo["postgres: pgx + otelpgx<br/>UPDATE … (SELECT … FOR UPDATE SKIP LOCKED) RETURNING;<br/>router_command_events (outbox), router_auth_replay;<br/>ошибки записи: COMMAND_NOT_CREATED / RESULT_UNKNOWN<br/>роль router_manager, база iot_commands"]
+            repo["postgres: pgx + otelpgx<br/>UPDATE … (SELECT … FOR UPDATE SKIP LOCKED) RETURNING;<br/>router_command_events (outbox), router_auth_replay, router_auth_replay_mode;<br/>ошибки записи: COMMAND_NOT_CREATED / RESULT_UNKNOWN<br/>роль ROUTER_MANAGER_DB_USER, база iot_commands"]
             cache["redis: FailoverClient (Sentinel) + redisotel<br/>ContextTimeoutEnabled, тайм-ауты 100 мс<br/>router:cmd:none:v1 / gen:v1 · Lua;<br/>router:sig:v1 — SET NX принятых подписей"]
         end
         obs["observability: slog JSON (traceId, spanId, event),<br/>OTLP-трассы, client_golang /metrics<br/>без router_id и command_id в метках"]

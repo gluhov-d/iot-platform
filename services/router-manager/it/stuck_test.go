@@ -181,6 +181,54 @@ func TestStuckCommandFailsWithAlertEvent(t *testing.T) {
 	}
 }
 
+// TestStuckCommandLoggedAtErrorLevel: при LOG_LEVEL=ERROR строка command_stuck (уровень WARN) всё равно пишется для каждой
+// зависшей команды (FR-010, FR-011, ADR-0025), и событие outbox опубликовано (published_at проставлен).
+func TestStuckCommandLoggedAtErrorLevel(t *testing.T) {
+	const n = 3
+	const prefix = "t52-"
+
+	env := stuckEnv(stuckTick)
+	env["LOG_LEVEL"] = "ERROR"
+	inst := startInstance(t, instanceOpts{env: env})
+	startMultiFleet(t, []string{inst.Addr()}, silentFleet(prefix, n), nil)
+
+	tok := consumerToken(t)
+	cli := dialAdmin(t, inst.Addr())
+	ids := make([]string, 0, n)
+	for i := 1; i <= n; i++ {
+		ids = append(ids, createCommand(t, cli, tok, fmt.Sprintf("%s%d", prefix, i)))
+	}
+
+	waitFor(t, stuckSilentWait, "все команды FAILED(TIMEOUT)", func() bool {
+		return dbCount(t, `SELECT count(*) FROM router_commands WHERE router_id LIKE $1 AND status = 'FAILED' AND failure_reason = 'TIMEOUT'`, prefix+"%") == n
+	})
+	waitFor(t, 15*time.Second, "все события опубликованы", func() bool {
+		return dbCount(t, `SELECT count(*) FROM router_command_events e JOIN router_commands c ON c.command_id = e.command_id
+			WHERE c.router_id LIKE $1 AND e.published_at IS NULL`, prefix+"%") == 0
+	})
+
+	events := eventsByCommand(t, prefix)
+	covered := map[string]int{}
+	for _, l := range stuckLogs(map[string]*instance{"a": inst}) {
+		if events[l.commandID] == l.eventID {
+			covered[l.commandID]++
+		}
+	}
+	for _, id := range ids {
+		if covered[id] == 0 {
+			t.Errorf("команда %s: строки command_stuck с command_id и event_id при LOG_LEVEL=ERROR нет", id)
+		}
+		evID, ok := events[id]
+		if !ok {
+			t.Errorf("команда %s: события в outbox нет", id)
+			continue
+		}
+		if !published(t, evID) {
+			t.Errorf("команда %s: событие %s не опубликовано", id, evID)
+		}
+	}
+}
+
 // TestStuckEventSurvivesInstanceStop: событие не теряется, если экземпляр остановлен в середине публикации (R25, FR-011).
 func TestStuckEventSurvivesInstanceStop(t *testing.T) {
 	t.Run("stop_before_log", func(t *testing.T) {

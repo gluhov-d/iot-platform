@@ -18,7 +18,8 @@ class MigrationTargetTest {
                 "MIGRATION_SET", "router-manager",
                 "DB_URL", "jdbc:postgresql://postgres:5432/iot_commands",
                 "DB_USER", "iot",
-                "DB_PASSWORD", "p'a\"s#s");
+                "DB_PASSWORD", "p'a\"s#s",
+                "ROUTER_MANAGER_DB_USER", "router_manager");
 
         List<MigrationTarget> targets = MigrationTarget.fromEnvironment(env);
 
@@ -86,5 +87,63 @@ class MigrationTargetTest {
         assertThatThrownBy(() -> MigrationTarget.fromEnvironment(env))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("unknown MIGRATION_SET: orders");
+    }
+
+    @Test
+    @DisplayName("MIGRATION_SET=router-manager with ROUTER_MANAGER_DB_USER then placeholder router_manager_role holds the name as is")
+    void givenRouterManagerSetWithRoleName_whenFromEnvironment_thenPlaceholderCarriesRoleName() {
+        Map<String, String> env = Map.of(
+                "MIGRATION_SET", "router-manager",
+                "DB_URL", "jdbc:postgresql://postgres:5432/iot_commands",
+                "DB_USER", "iot",
+                "DB_PASSWORD", "secret",
+                "ROUTER_MANAGER_DB_USER", "rm-Custom");
+
+        MigrationTarget target = MigrationTarget.fromEnvironment(env).getFirst();
+
+        assertThat(target.placeholders()).isEqualTo(Map.of("router_manager_role", "rm-Custom"));
+    }
+
+    @Test
+    @DisplayName("MIGRATION_SET=router-manager without ROUTER_MANAGER_DB_USER then error names the missing variable")
+    void givenRouterManagerSetWithoutRoleName_whenFromEnvironment_thenError() {
+        Map<String, String> env = Map.of(
+                "MIGRATION_SET", "router-manager",
+                "DB_URL", "jdbc:postgresql://postgres:5432/iot_commands",
+                "DB_USER", "iot",
+                "DB_PASSWORD", "secret");
+
+        assertThatThrownBy(() -> MigrationTarget.fromEnvironment(env))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ROUTER_MANAGER_DB_USER is not set");
+    }
+
+    @Test
+    @DisplayName("MIGRATION_SET=router-manager with blank ROUTER_MANAGER_DB_USER then error names the variable")
+    void givenRouterManagerSetWithBlankRoleName_whenFromEnvironment_thenError() {
+        Map<String, String> env = Map.of(
+                "MIGRATION_SET", "router-manager",
+                "DB_URL", "jdbc:postgresql://postgres:5432/iot_commands",
+                "DB_USER", "iot",
+                "DB_PASSWORD", "secret",
+                "ROUTER_MANAGER_DB_USER", "   ");
+
+        assertThatThrownBy(() -> MigrationTarget.fromEnvironment(env))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("ROUTER_MANAGER_DB_USER is not set");
+    }
+
+    @Test
+    @DisplayName("Devices set then no placeholders: the device migrations take no role name")
+    void givenDevicesSet_whenFromEnvironment_thenNoPlaceholders() {
+        Map<String, String> env = Map.of(
+                "MIGRATION_SET", "devices",
+                "DB_SHARDS", "shard_0",
+                "DB_SHARD_0_URL", "jdbc:postgresql://pg0:5432/shard_0",
+                "DB_USER", "devices",
+                "DB_PASSWORD", "secret");
+
+        assertThat(MigrationTarget.fromEnvironment(env))
+                .allSatisfy(target -> assertThat(target.placeholders()).isEmpty());
     }
 }

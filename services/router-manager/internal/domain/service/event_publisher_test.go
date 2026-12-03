@@ -94,13 +94,70 @@ func TestPublishConfirmErrorLeavesEventsForNextTick(t *testing.T) {
 	}
 }
 
+// levelHandler — обработчик с управляемым Enabled и заданной ошибкой записи; записи складывает в recs.
+type levelHandler struct {
+	enabled bool
+	err     error
+	recs    *[]memRecord
+}
+
+func (h levelHandler) Enabled(context.Context, slog.Level) bool { return h.enabled }
+func (h levelHandler) Handle(_ context.Context, r slog.Record) error {
+	m := map[string]any{}
+	r.Attrs(func(a slog.Attr) bool {
+		m[a.Key] = a.Value.Any()
+		return true
+	})
+	*h.recs = append(*h.recs, memRecord{Level: r.Level, Msg: r.Message, Attrs: m})
+	return h.err
+}
+func (h levelHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h levelHandler) WithGroup(string) slog.Handler      { return h }
+
+var errWrite = errors.New("запись недоступна")
+
+func TestSlogEventLogReturnsWriteError(t *testing.T) {
+	var recs []memRecord
+	err := (SlogEventLog{Handler: levelHandler{enabled: true, err: errWrite, recs: &recs}}).WriteStuck(context.Background(), stuckEvent("e1"))
+	if !errors.Is(err, errWrite) {
+		t.Fatalf("WriteStuck = %v, want ошибка обработчика (errors.Is)", err)
+	}
+}
+
+func TestPublishSlogWriteErrorLeavesEventUnconfirmed(t *testing.T) {
+	var recs []memRecord
+	log := &[]string{}
+	store := &fakeEventStore{log: log, pending: []model.Event{stuckEvent("e1")}}
+	logH := SlogEventLog{Handler: levelHandler{enabled: true, err: errWrite, recs: &recs}}
+	pub := NewEventPublisher(store, logH, slog.New(slog.DiscardHandler), 100)
+
+	if _, err := pub.Tick(context.Background()); err == nil {
+		t.Fatalf("ошибка записи строки command_stuck не возвращена из Tick")
+	}
+	if len(store.confirmed) != 0 || len(store.pending) != 1 {
+		t.Fatalf("событие отмечено при ошибке записи: confirmed=%d pending=%d; want 0 и 1", len(store.confirmed), len(store.pending))
+	}
+}
+
+// Строка command_stuck пишется, даже если обработчик не разрешает уровень WARN (имитация LOG_LEVEL=ERROR):
+// WriteStuck вызывает Handle напрямую и не спрашивает Enabled.
+func TestSlogEventLogWritesWhenHandlerDisablesWarn(t *testing.T) {
+	var recs []memRecord
+	if err := (SlogEventLog{Handler: levelHandler{enabled: false, recs: &recs}}).WriteStuck(context.Background(), stuckEvent("e1")); err != nil {
+		t.Fatalf("WriteStuck: %v", err)
+	}
+	if len(recs) != 1 || recs[0].Msg != "command stuck" {
+		t.Fatalf("записей = %d, want 1 «command stuck» при Enabled=false", len(recs))
+	}
+}
+
 func TestSlogEventLogWritesCommandStuckRecord(t *testing.T) {
 	var recs []memRecord
-	logger := slog.New(memHandler{recs: &recs})
+	handler := memHandler{recs: &recs}
 	sentAt := time.Date(2026, 11, 30, 11, 59, 0, 0, time.UTC)
 	ev := model.Event{ID: "e1", CommandID: "cmd-1", Type: model.EventCommandStuck, RouterID: routerA, CommandType: model.TypeUpdateAgent, SentAt: sentAt}
 
-	if err := (SlogEventLog{Logger: logger}).WriteStuck(context.Background(), ev); err != nil {
+	if err := (SlogEventLog{Handler: handler}).WriteStuck(context.Background(), ev); err != nil {
 		t.Fatalf("WriteStuck: %v", err)
 	}
 	if len(recs) != 1 {

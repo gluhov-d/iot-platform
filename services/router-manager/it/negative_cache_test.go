@@ -10,6 +10,7 @@ import (
 // T031 (FR-012, SC-001, SC-002): негативный кэш «нет команды» и выдача не позже третьего опроса при паузе Redis на создании.
 
 func TestRepeatedEmptyPollSkipsDatabase(t *testing.T) {
+	resetReplayMode(t)
 	inst := startInstance(t, instanceOpts{})
 	kr := stk.keyring()
 	cli := p6cDialAgent(t, inst.Addr())
@@ -40,9 +41,11 @@ func TestRepeatedEmptyPollSkipsDatabase(t *testing.T) {
 
 func TestCommandIssuedByThirdPoll(t *testing.T) {
 	// Сроки — как в продуктиве по соотношению: срок записи + срок вызова < 2 × интервал опроса (0,7 + 0,2 < 2 × 1 с).
+	// Интервал отметки режима — в той же шкале: 1,5 × ROUTER_AUTH_MODE_POLL должна укладываться в половину срока вызова.
 	inst := startInstance(t, instanceOpts{env: map[string]string{
 		"ROUTER_NEG_CACHE_TTL":   "700ms",
 		"ROUTER_REQUEST_TIMEOUT": "200ms",
+		"ROUTER_AUTH_MODE_POLL":  "50ms",
 	}})
 	kr := stk.keyring()
 	cli := p6cDialAgent(t, inst.Addr())

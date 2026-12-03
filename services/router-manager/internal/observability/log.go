@@ -20,6 +20,13 @@ func NewLogger(w io.Writer, level string) *slog.Logger {
 	return slog.New(traceHandler{inner: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lvl})})
 }
 
+// NewEventHandler создаёт обработчик строк событий для оповещения (command_stuck) в тот же поток w.
+// Уровень не связан с LOG_LEVEL: строка события для оповещения не должна зависеть от уровня журнала.
+// Каждая запись уходит в w одним вызовом Write, поэтому строки общего журнала и событий не смешиваются.
+func NewEventHandler(w io.Writer) slog.Handler {
+	return traceHandler{inner: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug})}
+}
+
 // traceHandler добавляет идентификаторы трассы из контекста; остальное делает обработчик JSON.
 type traceHandler struct {
 	inner slog.Handler

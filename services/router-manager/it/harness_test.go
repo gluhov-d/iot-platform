@@ -25,6 +25,8 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/gluhov-d/iot-platform/services/router-manager/internal/itsupport"
 )
 
 // Образы — только из кеша Mac (AGENTS.md, research.md R12): не тянуть другие теги.
@@ -35,13 +37,12 @@ const (
 
 	dbName      = "iot_commands"
 	dbSuperUser = "postgres"
-	dbUser      = "router_manager"
+	// Роль сервиса — не router_manager: имя в GRANT миграций подставляется (ADR-0026)
+	dbUser      = "rm-it-role"
 	redisMaster = "platform-redis"
 	realmName   = "iot-platform"
 	// Адрес мастера, который Sentinel сообщает клиенту (announce-hostnames): переводится на проброшенный порт.
 	redisMasterAlias = "redis-master"
-	// Схема V1 — из db-migrator, читается с диска по относительному пути от каталога пакета it.
-	schemaV1 = "../../db-migrator/src/main/resources/db/migration/router-manager/V1__router_commands.sql"
 	// Realm Keycloak — из репозитория инфраструктуры стенда (те же файлы, что у стенда).
 	realmFile = "../../../infrastructure/config/keycloak/iot-platform-realm.json"
 )
@@ -138,15 +139,15 @@ func startStack(ctx context.Context) (*stack, func(), error) {
 	if err := waitPing(ctx, s.pgSuper); err != nil {
 		return fail(fmt.Errorf("PostgreSQL не отвечает: %w", err))
 	}
-	if _, err := s.pgSuper.Exec(ctx, "CREATE ROLE "+dbUser+" LOGIN PASSWORD '"+s.dbPass+"'"); err != nil {
+	if _, err := s.pgSuper.Exec(ctx, "CREATE ROLE \""+dbUser+"\" LOGIN PASSWORD '"+s.dbPass+"'"); err != nil {
 		return fail(fmt.Errorf("роль сервиса: %w", err))
 	}
-	sql, err := os.ReadFile(schemaV1)
-	if err != nil {
-		return fail(fmt.Errorf("чтение V1: %w", err))
+	apply := func(ctx context.Context, sql string) error {
+		_, err := s.pgSuper.Exec(ctx, sql)
+		return err
 	}
-	if _, err := s.pgSuper.Exec(ctx, string(sql)); err != nil {
-		return fail(fmt.Errorf("применение V1: %w", err))
+	if err := itsupport.ApplyMigrations(ctx, apply, dbUser); err != nil {
+		return fail(fmt.Errorf("миграции: %w", err))
 	}
 
 	// Redis: мастер и Sentinel в одной сети контейнеров, как общий Redis платформы (ADR-0008).
@@ -309,8 +310,11 @@ type queryCounter struct {
 	n atomic.Int64
 }
 
-func (q *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	q.n.Add(1)
+func (q *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	// Фоновое чтение отметки режима PostgreSQL (ROUTER_AUTH_MODE_POLL) — не запрос опроса роутера: в счёт не входит.
+	if !strings.Contains(data.SQL, "router_auth_replay_mode") {
+		q.n.Add(1)
+	}
 	return ctx
 }
 

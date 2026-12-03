@@ -1679,7 +1679,7 @@ mc cat local/failed-events/<ключ объекта>                            
 
 Сервис команд роутерам. Администратор (сервисный токен Keycloak) создаёт команду — `REBOOT` или `UPDATE_AGENT` — по gRPC.
 Роутер сам забирает её опросом `PollCommand`, выполняет и сообщает результат `ReportResult`. Команды хранятся в базе
-`iot_commands` на общем PostgreSQL (своя роль `router_manager`, ADR-0026). Два экземпляра сервиса работают без общего
+`iot_commands` на общем PostgreSQL (своя роль — имя из `ROUTER_MANAGER_DB_USER`, ADR-0026). Два экземпляра сервиса работают без общего
 состояния. Опрос без команды отвечает из негативного кэша в Redis платформы, без запроса в базу. Если роутер не ответил
 за `ROUTER_COMMAND_SENT_TIMEOUT` после выдачи, команда переводится в FAILED (`TIMEOUT`), и в Grafana срабатывает оповещение
 `RouterManagerCommandStuck` с её `command_id`. Сервис заменяет плановый Command Service (ADR-0020).
@@ -1716,8 +1716,9 @@ make obs-check                    # источники Grafana и запросы
   Повтор с тем же содержимым ничего не меняет; другое содержимое под той же версией отклоняется. Новые правки контракта —
   только новой версией. До публикации проверьте `make protos-check`.
 * Что поднимает `make up` для этого сервиса: `postgres` (теперь без профиля `platform`), `router-manager-db-init` (база
-  `iot_commands`, роль `router_manager`, пароль роли задаётся при каждом запуске), `db-migrator-router-manager` (миграция
-  `V1__router_commands.sql` — отдельно от миграций шардов), `protos-publish`, `router-manager` ×2 (порты хоста — из диапазона
+  `iot_commands`, роль `ROUTER_MANAGER_DB_USER`, пароль роли задаётся при каждом запуске), `db-migrator-router-manager` (миграции
+  `V1__router_commands.sql` и `V2__router_auth_replay_mode.sql` — отдельно от миграций шардов; имя роли в `GRANT` подставляется
+  из `ROUTER_MANAGER_DB_USER` через плейсхолдер Flyway `router_manager_role`, в SQL литерала нет), `protos-publish`, `router-manager` ×2 (порты хоста — из диапазона
   `ROUTER_MANAGER_PORTS`; готовность — подкоманда `healthcheck`).
 * `make rm-emulator-up` — эмулятор (`router-emulator`); без него `rm-quick-check` не пройдёт.
 * Профиль `observability` добавляет Alloy (метрики и логи `router-manager`, `router-emulator`, трассы OTLP) и Grafana:
@@ -1853,13 +1854,14 @@ N от 1. Команды он получает по опросу, часть —
 | `ROUTER_AUTH_CURRENT_KEY_ID` | идентификатор мастер-ключа, которым подписывает эмулятор |
 | `ROUTER_AUTH_MAX_SKEW` | окно времени подписи (±) |
 | `ROUTER_AUTH_REPLAY_TTL` | срок записи принятой подписи в Redis и в `router_auth_replay`; не меньше `2 × ROUTER_AUTH_MAX_SKEW` |
+| `ROUTER_AUTH_MODE_POLL` | период чтения общей отметки режима PostgreSQL (`router_auth_replay_mode`); `1,5 ×` значение должно быть меньше половины `ROUTER_REQUEST_TIMEOUT`, иначе сервис не стартует |
 | `KEYCLOAK_ISSUER_URI`, `KEYCLOAK_JWK_SET_URI`, `KEYCLOAK_JWK_READ_TIMEOUT`, `JWT_CLOCK_SKEW` | проверка сервисных токенов, как у device-service |
 | `ROUTER_MANAGER_AUDIENCE` | аудитория токена администратора (`router-manager`) |
 | `ROUTER_MANAGER_CONSUMER_SECRET`, `ROUTER_MANAGER_READER_SECRET` | секреты клиентов realm `router-manager-consumer` и `router-manager-reader` (секреты) |
 | `ROUTER_GRPC_REFLECTION` | отражение gRPC для grpcurl (на стенде `true`) |
 | `ROUTER_MAX_CONCURRENT_STREAMS` | лимит потоков на соединение |
 | `ROUTER_SHUTDOWN_TIMEOUT` | срок `GracefulStop` при остановке по SIGTERM |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `LOG_LEVEL` | трассы OTLP в Alloy, имя сервиса в трассах, уровень журнала |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `LOG_LEVEL` | трассы OTLP в Alloy, имя сервиса в трассах, уровень журнала (строка `command_stuck` пишется вне `LOG_LEVEL`) |
 | `PROTOS_VERSION`, `PROTOS_IMAGE_TAG` | версия контракта protos для сборки и образ одноразовой публикации |
 
 Для эмулятора — раздел 24.4. `LOG_LEVEL` и остальные переменные платформы — в `.env.example` с комментариями.
@@ -1884,24 +1886,25 @@ N от 1. Команды он получает по опросу, часть —
 | router-manager заменяет плановый Command Service; связи Camunda и Device Gateway с командами убраны | [0020](docs/adr/0020-router-manager-replaces-command-service.md) |
 | Роутер опрашивает унарным `PollCommand`; выдача — одним выражением `SKIP LOCKED`: команда выдаётся один раз при двух экземплярах | [0021](docs/adr/0021-command-issue-once.md) |
 | Негативный кэш с поколением роутера и сроком меньше двух интервалов опроса | [0022](docs/adr/0022-negative-cache-with-generation.md) |
-| Роутеры подписывают запросы HMAC с выведенным ключом; администратор — сервисный токен Keycloak; повтор подписи — `SET NX` в Redis, при его сбое — `router_auth_replay` в PostgreSQL | [0023](docs/adr/0023-router-authentication-hmac.md) |
+| Роутеры подписывают запросы HMAC с выведенным ключом; администратор — сервисный токен Keycloak; повтор подписи — `SET NX` в Redis, при его сбое — `router_auth_replay` в PostgreSQL; режим «резерв» общий для экземпляров — отметка в `router_auth_replay_mode` | [0023](docs/adr/0023-router-authentication-hmac.md) |
 | Контракт — проект `protos` с публикацией в Nexus; Go-код генерируется при сборке | [0024](docs/adr/0024-protos-project.md) |
-| Зависшие команды переводятся в FAILED вместе с событием в outbox; оповещение — правило Grafana по строке журнала `command_stuck` | [0025](docs/adr/0025-stuck-commands-and-alert.md) |
+| Зависшие команды переводятся в FAILED вместе с событием в outbox; оповещение — правило Grafana по строке журнала `command_stuck`, которая пишется вне `LOG_LEVEL`, ошибка записи откатывает публикацию | [0025](docs/adr/0025-stuck-commands-and-alert.md) |
 | База `iot_commands` на общем PostgreSQL, своя роль, миграции — db-migrator (`IF NOT EXISTS`) | [0026](docs/adr/0026-router-manager-database.md) |
 | Создание идемпотентно по `request_id`; `created` и `ErrorInfo` (`COMMAND_NOT_CREATED` / `RESULT_UNKNOWN`) разрешают неизвестный результат повтором | [0027](docs/adr/0027-idempotent-create-command.md) |
 
 ### 24.8 Тесты
 
-* unit (`make rm-test`, `go test -race ./...`): 436 тестов (151 верхнего уровня, остальные — подтесты), без `DATA RACE`;
-* покрытие строк (`make rm-coverage`): 93,0 %, порог 70 %;
-* интеграционные (`make rm-it`): 52 теста (адаптеры PostgreSQL и Redis — 21, сквозные в `it/` — 31; верхнего уровня 19 и 26) — полный путь, отказ роутера, зависшая команда и оповещение, два экземпляра,
-  негативный кэш, Redis на паузе, авторизация администратора и роутера, повтор подписи, сроки и трассы.
+* unit (`make rm-test`, `go test -race ./...`): 460 тестов (167 верхнего уровня, остальные — подтесты), без `DATA RACE`;
+* покрытие строк (`make rm-coverage`): 92,4 %, порог 70 %;
+* интеграционные (`make rm-it`): 62 теста (адаптеры PostgreSQL и Redis — 25, сквозные в `it/` — 37; верхнего уровня 23 и 28) — полный путь, отказ роутера, зависшая команда и оповещение, два экземпляра,
+  негативный кэш, Redis на паузе, авторизация администратора и роутера, повтор подписи (в том числе общий режим PostgreSQL при обрыве Redis у одного экземпляра), строка `command_stuck` при `LOG_LEVEL=ERROR`, сроки и трассы.
 
 ### 24.9 Типовые проблемы
 
 | Симптом | Что проверить |
 |---|---|
 | `Unauthenticated` у роутера | подпись: `ROUTER_AUTH_KEYS` и `ROUTER_AUTH_CURRENT_KEY_ID`; время вне окна `ROUTER_AUTH_MAX_SKEW` (в журнале `timestamp outside window`); повтор того же запроса — подписать заново |
+| Повтор подписи принят после сбоя Redis | не должно быть: отметка режима общая. Проверить `SELECT pg_until, now() FROM router_auth_replay_mode` и `ROUTER_AUTH_MODE_POLL`; при недоступной отметке экземпляр через три интервала сам включает проверку в PostgreSQL |
 | `Unauthenticated` у администратора | токен от `router-manager-consumer`, аудитория `router-manager`; токен брать через `localhost:<порт Keycloak>`, как `iss` в `KEYCLOAK_ISSUER_URI` |
 | `PermissionDenied` | нет роли: `commands.write` нужна для `CreateCommand`, `commands.read` — для `GetCommand` |
 | `UNAVAILABLE` с `ErrorInfo` `RESULT_UNKNOWN` при `CreateCommand` | повторить тот же вызов с тем же `request_id`: вернётся созданная команда, `created = false` |
@@ -1909,6 +1912,8 @@ N от 1. Команды он получает по опросу, часть —
 | Нет экземпляра оповещения | поднят ли профиль `observability` (`make logs S=grafana`); правило — Grafana → Alerting → Alert rules |
 | `router-manager` не `healthy` | `make logs S=router-manager`; частые причины — база и роль (`router-manager-db-init`), Keycloak, Sentinel |
 | `make rm-test` / `make rm-it` не стартуют | Docker Desktop запущен; `rm-it` монтирует `/var/run/docker.sock` |
+| Тесты и сборка на чистой копии падают, в рабочей — нет | `git status --ignored`: исходники не должны быть в игноре (`.gitignore` привязывает `out/` к корню); проверка — `git clone` → `make rm-generate` → `make rm-test` |
+| `db-migrator-router-manager`: `role "…" does not exist` или `validate failed` | роль в `GRANT` берётся из `ROUTER_MANAGER_DB_USER`; V1 правили после применения — на стенде нужен пересчёт контрольной суммы Flyway (`repair`) по решению владельца стенда |
 
 ### 24.10 Снимки стенда
 

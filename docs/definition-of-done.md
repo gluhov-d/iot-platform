@@ -441,6 +441,11 @@ MinIO, оба сборщика), логи процессора в Loki, соде
   `UPDATE` на `router_auth_replay` (миграция `V1__router_commands.sql`, ADR-0023, R23); оповещение без рассылки —
   политика `RouterManagerCommandStuck` с интервалом тишины «всегда» (R19); провал подключения к PostgreSQL при создании —
   «команда не создана» (`COMMAND_NOT_CREATED`, R24, ADR-0027).
+- Решения сессии 2026-12-03 (spec.md, ревью реализации): режим «резерв PostgreSQL» проверки одноразовости общий для
+  экземпляров — отметка в `router_auth_replay_mode` (миграция `V2__router_auth_replay_mode.sql`, `ROUTER_AUTH_MODE_POLL`,
+  ADR-0023, R27); строка `command_stuck` пишется вне `LOG_LEVEL`, ошибка записи откатывает публикацию (ADR-0025);
+  имя роли в миграциях — плейсхолдер Flyway из `ROUTER_MANAGER_DB_USER` (ADR-0026, R26); `.gitignore` не скрывает
+  `internal/adapter/out` (приёмка — на чистой копии ветки).
 - Проверки: `make rm-test`, `make rm-coverage`, `make rm-it`, `make rm-quick-check` — порядок и требования в разделе 24 README.
 - Снимки стенда (раздел 24.10 README): панель router-manager при работающем эмуляторе —
   `docs/screenshots/grafana-router-manager.png`; трасса опроса в Tempo — `docs/screenshots/tempo-trace-router-poll.png`;

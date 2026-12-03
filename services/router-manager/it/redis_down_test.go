@@ -12,6 +12,7 @@ import (
 // T032 (FR-013, R6, R23): Redis на паузе — создание, выдача и ответ идут через PostgreSQL в сроки вызова.
 
 func TestWorksWithRedisPaused(t *testing.T) {
+	resetReplayMode(t)
 	// Срок снятия режима PostgreSQL для проверки одноразовости: ROUTER_AUTH_REPLAY_TTL ≥ 2 × ROUTER_AUTH_MAX_SKEW.
 	// По умолчанию (120 с) окно режима PostgreSQL не закрывается внутри теста: каждый опрос пишет в
 	// router_auth_replay и даёт SQL-выражения, поэтому проверка «0 SQL» после паузы сделана с коротким окном.

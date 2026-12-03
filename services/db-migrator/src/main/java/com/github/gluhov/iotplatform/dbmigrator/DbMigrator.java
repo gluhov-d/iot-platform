@@ -62,6 +62,7 @@ public final class DbMigrator {
         Flyway flyway = Flyway.configure()
                 .dataSource(target.url(), target.user(), target.password())
                 .locations(target.location())
+                .placeholders(target.placeholders())
                 // Шард мог только что стартовать: повторяем подключение до ~20 с, а не падаем сразу.
                 // Неверный пароль Flyway тоже повторяет - отказ придёт через то же время
                 .connectRetries(10)

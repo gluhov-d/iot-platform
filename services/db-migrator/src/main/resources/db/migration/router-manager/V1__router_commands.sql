@@ -1,6 +1,7 @@
 -- База router-manager (iot_commands): команды роутерам, outbox событий оповещения, резерв одноразовости подписи роутера.
--- Схема создаётся под владельцем базы (db-migrator, MIGRATION_SET=router-manager); роль router_manager создаёт
--- одноразовая задача router-manager-db-init до миграций (research.md R22, ADR-0026) и здесь не упоминается.
+-- Схема создаётся под владельцем базы (db-migrator, MIGRATION_SET=router-manager); роль приложения создаёт
+-- одноразовая задача router-manager-db-init из ROUTER_MANAGER_DB_USER до миграций (research.md R22, ADR-0026).
+-- Имя этой роли в GRANT подставляет db-migrator: плейсхолдер router_manager_role (FR-015), литерал здесь не задан.
 -- IF NOT EXISTS: повторный запуск ничего не меняет.
 
 -- Команда роутеру: жизненный цикл NEW -> SENT -> SUCCESS | FAILED (data-model.md)
@@ -26,7 +27,7 @@ CREATE INDEX IF NOT EXISTS router_commands_new_ix ON router_commands (router_id,
 -- Проход зависших: SENT по времени выдачи
 CREATE INDEX IF NOT EXISTS router_commands_sent_ix ON router_commands (sent_at) WHERE status = 'SENT';
 
-GRANT SELECT, INSERT, UPDATE ON router_commands TO router_manager;
+GRANT SELECT, INSERT, UPDATE ON router_commands TO "${router_manager_role}";
 
 -- Outbox событий для оповещения (ADR-0025): строка вставляется в одном выражении со сменой статуса
 CREATE TABLE IF NOT EXISTS router_command_events (
@@ -39,7 +40,7 @@ CREATE TABLE IF NOT EXISTS router_command_events (
     CONSTRAINT router_command_events_uq UNIQUE (command_id, event_type)
 );
 CREATE INDEX IF NOT EXISTS router_command_events_pending_ix ON router_command_events (created_at) WHERE published_at IS NULL;
-GRANT SELECT, INSERT, UPDATE ON router_command_events TO router_manager;
+GRANT SELECT, INSERT, UPDATE ON router_command_events TO "${router_manager_role}";
 
 -- Резервная проверка одноразовости подписи роутера, когда Redis недоступен (ADR-0023)
 CREATE TABLE IF NOT EXISTS router_auth_replay (
@@ -49,4 +50,4 @@ CREATE TABLE IF NOT EXISTS router_auth_replay (
     PRIMARY KEY (router_id, sig_hash)
 );
 CREATE INDEX IF NOT EXISTS router_auth_replay_expires_ix ON router_auth_replay (expires_at);
-GRANT SELECT, INSERT, UPDATE, DELETE ON router_auth_replay TO router_manager;
+GRANT SELECT, INSERT, UPDATE, DELETE ON router_auth_replay TO "${router_manager_role}";

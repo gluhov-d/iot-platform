@@ -115,6 +115,8 @@ services:
       DB_URL: jdbc:postgresql://${POSTGRES_HOST}:${POSTGRES_PORT}/${ROUTER_MANAGER_DB_NAME}
       DB_USER: ${POSTGRES_USER}
       DB_PASSWORD: ${POSTGRES_PASSWORD}
+      # Имя роли сервиса для GRANT миграций (плейсхолдер Flyway router_manager_role, ADR-0026); пароль миграциям не нужен
+      ROUTER_MANAGER_DB_USER: ${ROUTER_MANAGER_DB_USER}
     networks: [iot-net]
 
   # ---------------------------------------------------------------------------
@@ -949,6 +951,7 @@ services:
       ROUTER_AUTH_CURRENT_KEY_ID: ${ROUTER_AUTH_CURRENT_KEY_ID}
       ROUTER_AUTH_MAX_SKEW: ${ROUTER_AUTH_MAX_SKEW}
       ROUTER_AUTH_REPLAY_TTL: ${ROUTER_AUTH_REPLAY_TTL}
+      ROUTER_AUTH_MODE_POLL: ${ROUTER_AUTH_MODE_POLL}
       # Токены администратора: iss - адрес с хоста (как в токенах), ключи подписи - внутри сети Compose (как у device-service)
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI}
       KEYCLOAK_JWK_SET_URI: ${KEYCLOAK_JWK_SET_URI}

@@ -109,11 +109,15 @@ type routerHarness struct {
 	clock   *fakeClock
 	redis   *fakeReplayStore
 	pg      *fakeReplayStore
+	modes   *fakeModes
 	metrics *fakeReplayMetrics
 	keyring routerauth.Keyring
 	guard   *ReplayGuard
 	ic      grpc.UnaryServerInterceptor
 }
+
+// noSleep — пауза без задержки (тесты интерцептора не проверяют паузу; она проверена в replay_guard_test.go).
+func noSleep(context.Context, time.Duration) error { return nil }
 
 func newRouterHarness(t *testing.T) *routerHarness {
 	t.Helper()
@@ -126,19 +130,24 @@ func newRouterHarness(t *testing.T) *routerHarness {
 		clock:   clock,
 		redis:   newFakeStore("redis", clock),
 		pg:      newFakeStore("postgres", clock),
+		modes:   &fakeModes{clock: clock, log: &eventLog{}},
 		metrics: &fakeReplayMetrics{got: map[string]int{}},
 		keyring: kr,
 	}
-	h.guard = NewReplayGuard(ReplayConfig{TTL: replayTTL}, h.redis, h.pg, clock, h.metrics,
+	h.guard = NewReplayGuard(ReplayConfig{TTL: replayTTL, ModePoll: testModePoll}, h.redis, h.pg, h.modes, clock, h.metrics,
 		slog.New(slog.NewJSONHandler(discardWriter{}, nil)))
+	h.guard.setSleep(noSleep)
+	h.guard.RefreshMode(context.Background()) // как при старте сервиса: отметки нет, режим выключен
 	h.ic = NewRouterInterceptor(kr, h.guard, clock, slog.New(slog.NewJSONHandler(discardWriter{}, nil)))
 	return h
 }
 
 // newInstance — второй экземпляр сервиса с теми же общими хранилищами (два экземпляра за балансировщиком).
 func (h *routerHarness) newInstance() grpc.UnaryServerInterceptor {
-	guard := NewReplayGuard(ReplayConfig{TTL: replayTTL}, h.redis, h.pg, h.clock, h.metrics,
+	guard := NewReplayGuard(ReplayConfig{TTL: replayTTL, ModePoll: testModePoll}, h.redis, h.pg, h.modes, h.clock, h.metrics,
 		slog.New(slog.NewJSONHandler(discardWriter{}, nil)))
+	guard.setSleep(noSleep)
+	guard.RefreshMode(context.Background())
 	return NewRouterInterceptor(h.keyring, guard, h.clock, slog.New(slog.NewJSONHandler(discardWriter{}, nil)))
 }
 

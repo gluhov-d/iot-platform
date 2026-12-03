@@ -24,7 +24,7 @@ sequenceDiagram
     loop каждые ROUTER_EVENT_PUBLISH_INTERVAL в каждом экземпляре
         RM1->>PG: BEGIN, SELECT … router_command_events WHERE published_at IS NULL<br/>FOR UPDATE SKIP LOCKED
         PG-->>RM1: событие COMMAND_STUCK (заблокировано экземпляром 1)
-        RM1->>RM1: лог WARN event = command_stuck (event_id, command_id, router_id, command_type, sent_at)
+        RM1->>RM1: лог WARN event = command_stuck (event_id, command_id, router_id, command_type, sent_at)<br/>строка пишется вне LOG_LEVEL, ошибка записи — откат, событие остаётся в outbox
         Note over RM1,PG: Экземпляр 1 остановлен здесь — до UPDATE published_at и COMMIT
     end
     PG->>PG: соединение закрыто — транзакция откатана, блокировка события снята, published_at пуст

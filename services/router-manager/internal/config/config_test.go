@@ -45,6 +45,7 @@ func validEnv() map[string]string {
 		"ROUTER_AUTH_CURRENT_KEY_ID":      "k1",
 		"ROUTER_AUTH_MAX_SKEW":            "60s",
 		"ROUTER_AUTH_REPLAY_TTL":          "120s",
+		"ROUTER_AUTH_MODE_POLL":           "500ms",
 		"ROUTER_EVENT_PUBLISH_INTERVAL":   "2s",
 		"ROUTER_EVENT_PUBLISH_BATCH":      "100",
 		"ROUTER_MANAGER_AUDIENCE":         "router-manager",
@@ -108,6 +109,9 @@ func TestLoad_ValidEnvironmentFillsConfig(t *testing.T) {
 	}
 	if cfg.Auth.MaxSkew != 60*time.Second || cfg.Auth.ReplayTTL != 120*time.Second {
 		t.Errorf("окно подписи: skew=%v replay=%v", cfg.Auth.MaxSkew, cfg.Auth.ReplayTTL)
+	}
+	if cfg.Auth.ModePoll != 500*time.Millisecond {
+		t.Errorf("интервал отметки режима = %v, ожидалось 500ms", cfg.Auth.ModePoll)
 	}
 	if cfg.Keycloak.Audience != "router-manager" || cfg.Keycloak.ClockSkew != 30*time.Second {
 		t.Errorf("токен: %+v", cfg.Keycloak)
@@ -331,11 +335,48 @@ func TestLoad_InvalidScalarValuesAreRejected(t *testing.T) {
 		{"ROUTER_NEG_CACHE_ENABLED", "yes"},
 		{"ROUTER_MAX_CONCURRENT_STREAMS", "0"},
 		{"ROUTER_MANAGER_DB_URL", "jdbc:postgresql://postgres:5432/iot_commands"},
+		{"ROUTER_AUTH_MODE_POLL", "0s"},
+		{"ROUTER_AUTH_MODE_POLL", "soon"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name+"="+tt.value, func(t *testing.T) {
 			if _, err := loadWith(t, withEnv(map[string]string{tt.name: tt.value})); err == nil {
 				t.Fatalf("%s=%q: ожидался отказ", tt.name, tt.value)
+			}
+		})
+	}
+}
+
+// ROUTER_AUTH_MODE_POLL: пауза 1,5 × интервал укладывается в половину ROUTER_REQUEST_TIMEOUT (ADR-0023).
+func TestLoad_ModePollTimesOnePointFiveMustBeBelowHalfRequestTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		poll    string
+		timeout string
+		wantErr bool
+	}{
+		{"500 мс при сроке 2 с — допустимо", "500ms", "2s", false},
+		{"666 мс при сроке 2 с — допустимо (999 мс < 1 с)", "666ms", "2s", false},
+		{"667 мс при сроке 2 с — отказ (1000,5 мс ≥ 1 с)", "667ms", "2s", true},
+		{"1 с при сроке 2 с — отказ", "1s", "2s", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := loadWith(t, withEnv(map[string]string{
+				"ROUTER_AUTH_MODE_POLL":  tt.poll,
+				"ROUTER_REQUEST_TIMEOUT": tt.timeout,
+			}))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("интервал %s при сроке %s: ожидался отказ при старте", tt.poll, tt.timeout)
+				}
+				if !strings.Contains(err.Error(), "ROUTER_AUTH_MODE_POLL") || !strings.Contains(err.Error(), "ROUTER_REQUEST_TIMEOUT") {
+					t.Fatalf("текст ошибки должен называть обе переменные: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("интервал %s при сроке %s: неожиданный отказ: %v", tt.poll, tt.timeout, err)
 			}
 		})
 	}

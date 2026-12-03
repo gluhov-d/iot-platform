@@ -82,6 +82,8 @@ type Auth struct {
 	CurrentKeyID string
 	MaxSkew      time.Duration
 	ReplayTTL    time.Duration
+	// ModePoll — интервал чтения общей отметки режима PostgreSQL (ROUTER_AUTH_MODE_POLL, FR-018, R27).
+	ModePoll time.Duration
 }
 
 // Keycloak — проверка сервисного токена администратора (как device-service).
@@ -151,6 +153,7 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 		CurrentKeyID: r.str("ROUTER_AUTH_CURRENT_KEY_ID"),
 		MaxSkew:      r.duration("ROUTER_AUTH_MAX_SKEW"),
 		ReplayTTL:    r.duration("ROUTER_AUTH_REPLAY_TTL"),
+		ModePoll:     r.duration("ROUTER_AUTH_MODE_POLL"),
 	}
 	c.Keycloak = Keycloak{
 		IssuerURI:      r.absURL("KEYCLOAK_ISSUER_URI"),
@@ -184,6 +187,10 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 	}
 	if c.Auth.ReplayTTL < 2*c.Auth.MaxSkew {
 		return Config{}, errors.New("config: ROUTER_AUTH_REPLAY_TTL должен быть не меньше 2 × ROUTER_AUTH_MAX_SKEW")
+	}
+	// Пауза первого запроса при сбое Redis (1,5 × интервал) должна укладываться в половину срока запроса (ADR-0023).
+	if c.Auth.ModePoll*3/2 >= c.RequestTimeout/2 {
+		return Config{}, errors.New("config: ROUTER_AUTH_MODE_POLL × 1,5 должен быть меньше половины ROUTER_REQUEST_TIMEOUT")
 	}
 	if c.NegCache.TTL+c.RequestTimeout >= 20*time.Second {
 		return Config{}, errors.New("config: ROUTER_NEG_CACHE_TTL + ROUTER_REQUEST_TIMEOUT должны быть меньше 20 с")

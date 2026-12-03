@@ -21,9 +21,9 @@ bin/
 *.iws
 *.iml
 *.ipr
-out/
-!**/src/main/**/out/
-!**/src/test/**/out/
+# Каталоги артефактов IDE (корень и модули services); пакеты с именем out в исходниках (Go internal/adapter/out) не скрываются
+/out/
+/services/*/out/
 
 ### NetBeans ###
 /nbproject/private/

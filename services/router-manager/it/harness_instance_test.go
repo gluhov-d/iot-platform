@@ -42,6 +42,8 @@ type instanceOpts struct {
 	storeWrap func(port.CommandStore) port.CommandStore
 	// eventWrap оборачивает журнал событий (остановка до записи или после записи до подтверждения — T029).
 	eventWrap func(port.EventLog) port.EventLog
+	// redisCut — обрыв Redis только у этого экземпляра (T061); nil — Redis исправен.
+	redisCut *redisCut
 }
 
 // instance — один экземпляр router-manager в процессе теста: та же сборка, что в cmd/router-manager/main.go.
@@ -128,6 +130,7 @@ func (s *stack) baseEnv() map[string]string {
 		"ROUTER_AUTH_CURRENT_KEY_ID": s.keyID,
 		"ROUTER_AUTH_MAX_SKEW":       "60s",
 		"ROUTER_AUTH_REPLAY_TTL":     "120s",
+		"ROUTER_AUTH_MODE_POLL":      "200ms",
 
 		"KEYCLOAK_ISSUER_URI":       s.kcBase + "/realms/" + realmName,
 		"KEYCLOAK_JWK_SET_URI":      s.kcBase + "/realms/" + realmName + "/protocol/openid-connect/certs",
@@ -198,7 +201,11 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 		t.Fatalf("пул базы: %v", err)
 	}
 
-	rdb, err := redisad.NewFailoverClient(cfg.Redis, stk.dialer())
+	dial := stk.dialer()
+	if o.redisCut != nil {
+		dial = stk.dialerCut(o.redisCut)
+	}
+	rdb, err := redisad.NewFailoverClient(cfg.Redis, dial)
 	if err != nil {
 		pool.Close()
 		t.Fatalf("redis: %v", err)
@@ -228,7 +235,7 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 	if o.storeWrap != nil {
 		store = o.storeWrap(repo)
 	}
-	var eventLog port.EventLog = service.SlogEventLog{Logger: logger}
+	var eventLog port.EventLog = service.SlogEventLog{Handler: observability.NewEventHandler(logs)}
 	if o.eventWrap != nil {
 		eventLog = o.eventWrap(eventLog)
 	}
@@ -238,8 +245,13 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 		NegCacheTTL:     cfg.NegCache.TTL,
 		GenTTL:          cfg.NegCache.GenTTL,
 	})
-	guard := auth.NewReplayGuard(auth.ReplayConfig{TTL: cfg.Auth.ReplayTTL},
-		redisad.NewReplay(rdb), pgad.NewReplayStore(pool), clock, metrics, logger)
+	modes := pgad.NewModeStore(pool)
+	guard := auth.NewReplayGuard(auth.ReplayConfig{TTL: cfg.Auth.ReplayTTL, ModePoll: cfg.Auth.ModePoll},
+		redisad.NewReplay(rdb), pgad.NewReplayStore(pool), modes, clock, metrics, logger)
+	// Как в main.go: отметка читается до приёма вызовов, затем фоном раз в ModePoll.
+	startCtx, cancelStart := context.WithTimeout(ctx, cfg.RequestTimeout)
+	guard.RefreshMode(startCtx)
+	cancelStart()
 
 	srv := rgrpc.NewServer(rgrpc.Options{
 		Admin:                cmds,
@@ -273,7 +285,7 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 	stuck := service.NewStuckScanner(repo, metrics, logger, cfg.CommandSentTimeout, cfg.Stuck.ScanBatch)
 	publisher := service.NewEventPublisher(events, eventLog, logger, cfg.Events.PublishBatch)
 	snapshot := service.NewSnapshot(repo, events, metrics, logger)
-	inst.loops.Add(3)
+	inst.loops.Add(4)
 	go every(loopCtx, &inst.loops, cfg.Stuck.ScanInterval, "зависшие", logger, func(c context.Context) error {
 		_, err := stuck.Tick(c)
 		return err
@@ -283,6 +295,10 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 		return err
 	})
 	go every(loopCtx, &inst.loops, cfg.Observability.StatusSnapshotInterval, "снимок", logger, snapshot.Tick)
+	go every(loopCtx, &inst.loops, cfg.Auth.ModePoll, "режим", logger, func(c context.Context) error {
+		guard.RefreshMode(c)
+		return nil
+	})
 
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(inst.Stop)
@@ -345,6 +361,16 @@ func dialAdmin(t *testing.T, addr string) routerv1.RouterAdminServiceClient {
 // withToken добавляет сервисный токен в метаданные вызова (Authorization: Bearer).
 func withToken(ctx context.Context, tok string) context.Context {
 	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
+}
+
+// resetReplayMode убирает общую отметку режима PostgreSQL, оставшуюся от прошлых тестов: база одна на весь пакет,
+// а отметка держится ROUTER_AUTH_REPLAY_TTL + 2 × ROUTER_AUTH_MODE_POLL после ошибки Redis. Тест, которому нужен
+// выключенный режим, вызывает её в начале (в середине теста отметку не трогаем — её видят все экземпляры).
+func resetReplayMode(t *testing.T) {
+	t.Helper()
+	if _, err := stk.pgSuper.Exec(context.Background(), "DELETE FROM router_auth_replay_mode"); err != nil {
+		t.Fatalf("сброс отметки режима: %v", err)
+	}
 }
 
 // dbCount — число строк по запросу под суперпользователем (проверка состояния базы, не через сервис).

@@ -10,10 +10,18 @@ import java.util.Map;
  * <p>Набор выбирает переменная {@code MIGRATION_SET}; без неё (или {@code devices}) — шарды реестра устройств,
  * {@code router-manager} — одна база команд роутеров (ADR-0026).
  */
-public record MigrationTarget(String name, String url, String user, String password, String location) {
+public record MigrationTarget(String name, String url, String user, String password, String location,
+                              Map<String, String> placeholders) {
+
+    public MigrationTarget(String name, String url, String user, String password, String location) {
+        this(name, url, user, password, location, Map.of());
+    }
 
     public static final String DEVICES_LOCATION = "classpath:db/migration/devices";
     public static final String ROUTER_MANAGER_LOCATION = "classpath:db/migration/router-manager";
+
+    /** Плейсхолдер Flyway в миграциях router-manager: имя роли приложения (ROUTER_MANAGER_DB_USER). */
+    public static final String ROUTER_MANAGER_ROLE_PLACEHOLDER = "router_manager_role";
 
     private static final String ROUTER_MANAGER_SET = "router-manager";
 
@@ -23,6 +31,7 @@ public record MigrationTarget(String name, String url, String user, String passw
      * MIGRATION_SET=router-manager                       необязательна; без неё или devices — шарды
      * DB_URL=jdbc:postgresql://postgres:5432/iot_commands  только для router-manager
      * DB_USER, DB_PASSWORD                               учётная запись миграций
+     * ROUTER_MANAGER_DB_USER                             имя роли приложения; обязательна, подставляется в GRANT
      * </pre>
      * Шарды: см. {@link ShardTarget#fromEnvironment(Map)}.
      */
@@ -36,7 +45,8 @@ public record MigrationTarget(String name, String url, String user, String passw
                     .toList();
             case ROUTER_MANAGER_SET -> List.of(new MigrationTarget(ROUTER_MANAGER_SET,
                     require(env, "DB_URL"), require(env, "DB_USER"), require(env, "DB_PASSWORD"),
-                    ROUTER_MANAGER_LOCATION));
+                    ROUTER_MANAGER_LOCATION,
+                    Map.of(ROUTER_MANAGER_ROLE_PLACEHOLDER, require(env, "ROUTER_MANAGER_DB_USER"))));
             default -> throw new IllegalArgumentException("unknown MIGRATION_SET: " + set.strip());
         };
     }
