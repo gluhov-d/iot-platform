@@ -373,6 +373,21 @@ func resetReplayMode(t *testing.T) {
 	}
 }
 
+// quietLoops добавляет к окружению экземпляра отодвинутые на час фоновые проходы (поиск зависших команд, публикация
+// событий, снимок статусов). Тест, который считает SQL-выражения опроса (SQLCount), задаёт их: проход публикации
+// событий каждые 2 с даёт BEGIN, SELECT и COMMIT, и счётчик, попавший в такт, расходится с ожидаемым нулём.
+func quietLoops(extra map[string]string) map[string]string {
+	m := map[string]string{
+		"ROUTER_STUCK_SCAN_INTERVAL":      "1h",
+		"ROUTER_EVENT_PUBLISH_INTERVAL":   "1h",
+		"ROUTER_STATUS_SNAPSHOT_INTERVAL": "1h",
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
 // dbCount — число строк по запросу под суперпользователем (проверка состояния базы, не через сервис).
 func dbCount(t *testing.T, query string, args ...any) int64 {
 	t.Helper()

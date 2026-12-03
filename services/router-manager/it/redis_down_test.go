@@ -16,10 +16,10 @@ func TestWorksWithRedisPaused(t *testing.T) {
 	// Срок снятия режима PostgreSQL для проверки одноразовости: ROUTER_AUTH_REPLAY_TTL ≥ 2 × ROUTER_AUTH_MAX_SKEW.
 	// По умолчанию (120 с) окно режима PostgreSQL не закрывается внутри теста: каждый опрос пишет в
 	// router_auth_replay и даёт SQL-выражения, поэтому проверка «0 SQL» после паузы сделана с коротким окном.
-	inst := startInstance(t, instanceOpts{env: map[string]string{
+	inst := startInstance(t, instanceOpts{env: quietLoops(map[string]string{
 		"ROUTER_AUTH_MAX_SKEW":   "2s",
 		"ROUTER_AUTH_REPLAY_TTL": "4s",
-	}})
+	})})
 	kr := stk.keyring()
 	cli := p6cDialAgent(t, inst.Addr())
 	admin := dialAdmin(t, inst.Addr())

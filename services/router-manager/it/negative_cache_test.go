@@ -11,7 +11,7 @@ import (
 
 func TestRepeatedEmptyPollSkipsDatabase(t *testing.T) {
 	resetReplayMode(t)
-	inst := startInstance(t, instanceOpts{})
+	inst := startInstance(t, instanceOpts{env: quietLoops(nil)})
 	kr := stk.keyring()
 	cli := p6cDialAgent(t, inst.Addr())
 	router := p6cRouterID("p6c31a")
