@@ -78,6 +78,7 @@ type ReplayGuard struct {
 	lastRead  time.Time // локальные часы на момент последнего успешного чтения
 	modeUntil time.Time // локальные часы: до этого момента режим включён по последним данным
 	lastWrite time.Time // локальные часы последней записи отметки этим экземпляром
+	ownUntil  time.Time // локальные часы: до этого момента действует отметка, записанная этим экземпляром (пауза после неё уже отслужена)
 	readyAt   time.Time // локальные часы: отметку видят все экземпляры; резерв раньше не пишем
 }
 
@@ -187,8 +188,8 @@ func (g *ReplayGuard) enterPostgresMode(ctx context.Context) error {
 
 // activate записывает отметку режима PostgreSQL с TTL + 2 × ModePoll. Запись пропускается, если режим уже включён
 // и его остаток по локальным данным не меньше TTL/2 + 2 × ModePoll; при этом не чаще раза в ModePoll отметка
-// продлевается, чтобы режим не истёк при затяжном сбое Redis. Если режим был выключен — после записи задаётся
-// readyAt = запись + 1,5 × ModePoll.
+// продлевается, чтобы режим не истёк при затяжном сбое Redis. Если режим не подтверждён прочитанной отметкой (выключен, не прочитан ни разу или чтение устарело) — после записи
+// задаётся readyAt = запись + 1,5 × ModePoll.
 func (g *ReplayGuard) activate(ctx context.Context) error {
 	g.actMu.Lock()
 	defer g.actMu.Unlock()
@@ -196,6 +197,9 @@ func (g *ReplayGuard) activate(ctx context.Context) error {
 	now := g.clock.Now()
 	g.mu.Lock()
 	on := g.inPostgresModeLocked(now)
+	// Режим «подтверждён», когда отметку видят остальные экземпляры: она прочитана свежим чтением либо записана нами с отслуженной
+	// паузой. Режим «включён по умолчанию» (до первого чтения, три интервала без чтения) этого не гарантирует (FR-018, T081).
+	confirmed := now.Before(g.ownUntil) || (g.known && now.Sub(g.lastRead) <= 3*g.modePoll && now.Before(g.modeUntil))
 	skip := on && g.modeUntil.Sub(now) >= g.ttl/2+2*g.modePoll && now.Sub(g.lastWrite) < g.modePoll
 	g.mu.Unlock()
 	if skip {
@@ -209,12 +213,14 @@ func (g *ReplayGuard) activate(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.lastWrite = written
-	if until := written.Add(g.ttl + 2*g.modePoll); until.After(g.modeUntil) {
+	until := written.Add(g.ttl + 2*g.modePoll)
+	if until.After(g.modeUntil) {
 		g.modeUntil = until
 	}
-	if !on {
+	if !confirmed {
 		g.readyAt = written.Add(g.modePoll * 3 / 2)
 	}
+	g.ownUntil = until
 	return nil
 }
 

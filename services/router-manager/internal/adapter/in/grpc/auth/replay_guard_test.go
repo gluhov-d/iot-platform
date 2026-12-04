@@ -247,6 +247,59 @@ func TestReplayGuard_givenModeOn_whenRedisError_thenNoPause(t *testing.T) {
 	}
 }
 
+// T081 (F-B2-1, FR-018): режим «включён» без прочитанной отметки (до первого чтения, при трёх интервалах без чтения) не
+// означает, что отметку видят остальные экземпляры: пауза после записи отметки нужна и в этих состояниях.
+
+func TestReplayGuard_givenNoReadYet_whenRedisError_thenPauseAfterActivateBeforeReserve(t *testing.T) {
+	f := newGuardFixture(t) // чтения отметки не было
+	f.redis.setDown(true)
+
+	if err := f.check("sig-1"); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	if got := f.sleepList(); len(got) != 1 || got[0] != testModePoll*3/2 {
+		t.Fatalf("паузы = %v, ожидалась одна пауза %v: отметку ещё не видят остальные экземпляры", got, testModePoll*3/2)
+	}
+	ia, is, ip := f.log.indexOf("activate"), f.log.indexOf("sleep"), f.log.indexOf("pg.remember")
+	if !(ia >= 0 && ia < is && is < ip) {
+		t.Fatalf("порядок вызовов %v: ожидалось activate → sleep → pg.remember", f.log.list())
+	}
+}
+
+func TestReplayGuard_givenStaleRead_whenRedisError_thenPauseAfterActivate(t *testing.T) {
+	f := newGuardFixture(t)
+	f.readMode()
+	f.clock.Advance(3*testModePoll + time.Millisecond) // три интервала без успешного чтения: режим включён по умолчанию
+	f.redis.setDown(true)
+
+	if err := f.check("sig-1"); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	if got := f.sleepList(); len(got) != 1 || got[0] != testModePoll*3/2 {
+		t.Fatalf("паузы = %v, ожидалась одна пауза %v", got, testModePoll*3/2)
+	}
+}
+
+// Пауза отслужена один раз: следующая запись отметки тем же экземпляром (раз в ModePoll) паузы не повторяет.
+func TestReplayGuard_givenNoReadYet_whenSecondActivateAfterPoll_thenNoSecondPause(t *testing.T) {
+	f := newGuardFixture(t)
+	f.redis.setDown(true)
+
+	if err := f.check("sig-1"); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	f.clock.Advance(2 * testModePoll) // фальшивая пауза часы не двигает: уходим за readyAt первой записи (1,5 × ModePoll)
+	if err := f.check("sig-2"); err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	if got := f.sleepList(); len(got) != 1 {
+		t.Fatalf("паузы = %v, ожидалась одна: вторая запись отметки паузу не повторяет", got)
+	}
+	if got := f.modes.activateTTLs(); len(got) != 2 {
+		t.Fatalf("вызовов Activate %d, ожидалось 2 (продление отметки)", len(got))
+	}
+}
+
 // Режим включён чтением отметки, Redis исправен и экземпляр не видел сбоя: подпись, известная
 // только резерву PostgreSQL, отвергается (проверяются оба хранилища).
 func TestReplayGuard_givenModeOnFromMark_whenRedisHealthyAndReplayOnlyInPostgres_thenRefused(t *testing.T) {
