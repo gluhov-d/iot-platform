@@ -184,6 +184,7 @@ sign_args=()
 while IFS= read -r line; do
   [[ -n "${line}" ]] && sign_args+=("${line}")
 done <<<"${signed}"
+SENT_AT="$(date +%s)"   # отсчёт срока SC-004 — до выдачи: sent_at на сервере ставится в PollCommand
 out="$(rpc "${AGENT_SVC}/PollCommand" "{}" "${sign_args[@]}")" || fail "PollCommand (молчащий роутер): ${out}"
 polled="$(printf '%s\n' "${out}" | field commandId)"
 [[ "${polled}" == "${SILENT_CMD}" ]] || fail "PollCommand выдал ${polled:-ничего}, ожидалась ${SILENT_CMD}: ${out}"
@@ -191,7 +192,6 @@ out="$(rpc "${ADMIN_SVC}/GetCommand" "{\"command_id\":\"${SILENT_CMD}\"}" "${AUT
 [[ "$(printf '%s\n' "${out}" | field status)" == "COMMAND_STATUS_SENT" ]] \
   || fail "после выдачи статус не SENT: ${out}"
 ok "command ${SILENT_CMD} выдана молчащему роутеру ${SILENT_ID}: SENT, ответа не будет"
-SENT_AT="$(date +%s)"
 STUCK_DEADLINE=$(( SENT_AT + STUCK_WAIT ))   # общий срок шагов 5 и 6 (SC-004)
 
 # ------------------------------------------------------------------------------

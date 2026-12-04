@@ -572,3 +572,54 @@ func TestRouter_CallTimeoutReleasesHungPoll(t *testing.T) {
 		return h.polls.Load() >= 3 && counterSum(t, m.Registry(), "router_emulator_polls_total", "result", "error") >= 3
 	})
 }
+
+// hangReportStub — первый опрос выдаёт команду, ReportResult не отвечает, пока клиент не отменит вызов.
+type hangReportStub struct {
+	routerv1.UnimplementedRouterAgentServiceServer
+	polls   atomic.Int32
+	reports atomic.Int32
+}
+
+func (h *hangReportStub) PollCommand(context.Context, *routerv1.PollCommandRequest) (*routerv1.PollCommandResponse, error) {
+	if h.polls.Add(1) == 1 {
+		return &routerv1.PollCommandResponse{Command: &routerv1.RouterCommand{
+			CommandId: "hang-cmd-1", Type: routerv1.CommandType_COMMAND_TYPE_REBOOT,
+		}}, nil
+	}
+	return &routerv1.PollCommandResponse{}, nil
+}
+
+func (h *hangReportStub) ReportResult(ctx context.Context, _ *routerv1.ReportResultRequest) (*routerv1.ReportResultResponse, error) {
+	h.reports.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestRouter_CallTimeoutReleasesHungReport: зависший ReportResult прерывается по EMULATOR_CALL_TIMEOUT, учитывается как ошибка
+// ответа, и роутер продолжает опрашивать (T071: срок и у ответа, не только у опроса).
+func TestRouter_CallTimeoutReleasesHungReport(t *testing.T) {
+	kr := testKeyring(t)
+	h := &hangReportStub{}
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	routerv1.RegisterRouterAgentServiceServer(srv, h)
+	go func() { _ = srv.Serve(lis) }()
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(); srv.Stop() })
+
+	m := emulator.NewMetrics()
+	cancel, _ := runFleet(t, routerv1.NewRouterAgentServiceClient(conn), kr, emulator.Settings{
+		CallTimeout: 100 * time.Millisecond, Routers: 1, Prefix: "hangrep-", PollInterval: 20 * time.Millisecond, Seed: 1,
+	}, m)
+	defer cancel()
+
+	waitFor(t, 5*time.Second, "ответ прерван по сроку и опросы продолжились", func() bool {
+		return h.reports.Load() == 1 && h.polls.Load() >= 3 &&
+			counterSum(t, m.Registry(), "router_emulator_reports_total", "outcome", "error") >= 1
+	})
+}
