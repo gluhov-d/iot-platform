@@ -1824,6 +1824,7 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 | `EMULATOR_POLL_INTERVAL` | `10s` | период опроса; при `more_pending` опрос сразу |
 | `EMULATOR_EXEC_DELAY` | `2s` | время «выполнения» команды до ответа |
 | `EMULATOR_CALL_TIMEOUT` | `5s` | срок одного вызова `PollCommand` или `ReportResult`; сервер молчит — вызов прерывается, роутер опрашивает снова |
+| `EMULATOR_WATCH_STREAM_TIMEOUT` | `11m` | срок одного потока `WatchCommands` (режим `watch`), больше `ROUTER_WATCH_MAX_DURATION`; сервер молчит и поток не закрывает — поток прерывается, роутер опрашивает и снова пробует поток |
 | `EMULATOR_FAILURE_RATE` | `0.1` | доля команд, на которые роутер отвечает отказом (`ROUTER_FAILED`) |
 | `EMULATOR_SILENT_RATE` | `0.05` | доля команд, которые роутер получает и не подтверждает |
 | `EMULATOR_ROUTER_PREFIX` | `emu-router-` | префикс id роутеров флота |
@@ -1904,9 +1905,9 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 
 ### 24.8 Тесты
 
-* unit (`make rm-test`, `go test -race ./...`): 565 тестов (240 верхнего уровня, остальные — подтесты), без `DATA RACE`;
+* unit (`make rm-test`, `go test -race ./...`): 569 тестов (241 верхнего уровня, остальные — подтесты), без `DATA RACE`;
 * покрытие строк (`make rm-coverage`): 93,2 %, порог 70 %;
-* интеграционные (`make rm-it`): 76 тестов (адаптеры PostgreSQL и Redis — 29, сквозные в `it/` — 47; верхнего уровня 27 и 38) — полный путь, отказ роутера, зависшая команда и оповещение, два экземпляра,
+* интеграционные (`make rm-it`): 77 тестов (адаптеры PostgreSQL и Redis — 30, сквозные в `it/` — 47; верхнего уровня 28 и 38) — полный путь, отказ роутера, зависшая команда и оповещение, два экземпляра,
   негативный кэш, Redis на паузе, авторизация администратора и роутера, повтор подписи (в том числе общий режим PostgreSQL при обрыве Redis у одного экземпляра), строка `command_stuck` при `LOG_LEVEL=ERROR`, сроки и трассы, потоковая выдача `WatchCommands` (раздел 24.11).
 
 ### 24.9 Типовые проблемы
@@ -1921,7 +1922,7 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 | Команда FAILED `TIMEOUT` без ответа роутера | так и задумано: повторной выдачи нет; новую команду создаёт администратор |
 | Поток `WatchCommands` отвечает `RESOURCE_EXHAUSTED` | на экземпляре открыто `ROUTER_WATCH_MAX_STREAMS` потоков (метрика `router_manager_watch_streams`); роутер должен вернуться к опросу |
 | Команда приходит в поток с задержкой до `ROUTER_WATCH_FALLBACK_INTERVAL` | сигнал не дошёл (Redis недоступен или подписка разорвана): растёт `router_manager_cache_errors_total{op="wake"}`, выдачи идут с `trigger="fallback"` в `router_manager_watch_deliveries_total` |
-| `router-manager` или эмулятор не стартует: переменная не задана | в `.env` нет ключей из `.env.example`: `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_FALLBACK_INTERVAL`, `ROUTER_WATCH_MAX_DURATION`, `ROUTER_WATCH_MAX_STREAMS`, для эмулятора — `EMULATOR_MODE` |
+| `router-manager` или эмулятор не стартует: переменная не задана | в `.env` нет ключей из `.env.example`: `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_FALLBACK_INTERVAL`, `ROUTER_WATCH_MAX_DURATION`, `ROUTER_WATCH_MAX_STREAMS`, для эмулятора — `EMULATOR_MODE`, `EMULATOR_WATCH_STREAM_TIMEOUT` |
 | Нет экземпляра оповещения | поднят ли профиль `observability` (`make logs S=grafana`); правило — Grafana → Alerting → Alert rules |
 | `router-manager` не `healthy` | `make logs S=router-manager`; частые причины — база и роль (`router-manager-db-init`), Keycloak, Sentinel |
 | `make rm-test` / `make rm-it` не стартуют | Docker Desktop запущен; `rm-it` монтирует `/var/run/docker.sock` |
@@ -1964,6 +1965,7 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 | `ROUTER_WATCH_MAX_DURATION` | `10m` | предельное время жизни потока |
 | `ROUTER_WATCH_MAX_STREAMS` | `10000` | предел открытых потоков на экземпляр |
 | `EMULATOR_MODE` | `poll` | `watch` — флот эмулятора получает команды потоком |
+| `EMULATOR_WATCH_STREAM_TIMEOUT` | `11m` | срок одного потока у эмулятора, больше `ROUTER_WATCH_MAX_DURATION`; сервер молчит — поток прерывается, роутер опрашивает и снова пробует поток |
 
 Метрики: `router_manager_watch_streams` (открытые потоки), `router_manager_watch_deliveries_total{trigger}` (`initial` — при
 открытии потока, `notify` — по сигналу, `fallback` — по резервной проверке), `router_manager_cache_errors_total{op="wake"}` (сигнал не
@@ -1996,12 +1998,12 @@ rmgrpc iotplatform.router.v1.RouterAdminService/CreateCommand "${AUTH[@]}" \
 
 ### 24.12 Нагрузочная проверка (FR-027)
 
-Одноразовый проверочный стенд: отдельный `COMPOSE_PROJECT_NAME`, стенд владельца не трогать. Скрипт пересоздаёт `router-manager`
+Одноразовый проверочный стенд: отдельный `COMPOSE_PROJECT_NAME`, стенд владельца не трогать. Скрипт очищает очередь команд (`TRUNCATE router_commands CASCADE`) и без `RM_LOAD_CONFIRM_DISPOSABLE=yes` отказывается работать, не тронув стенд. Скрипт пересоздаёт `router-manager`
 и при `RM_LOAD_RESTART_POSTGRES=yes` перезапускает `postgres` с `pg_stat_statements` (`infrastructure/docker-compose.load.yaml`).
 
 ```bash
 make up PROFILES=observability && make rm-emulator-up
-RM_LOAD_RESTART_POSTGRES=yes make rm-load
+RM_LOAD_CONFIRM_DISPOSABLE=yes RM_LOAD_RESTART_POSTGRES=yes make rm-load
 ```
 
 Параметры — переменные `RM_LOAD_*` (`scripts/load-check.sh`, начало файла): число роутеров, интервал опроса, длительность, длительность

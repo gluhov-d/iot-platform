@@ -272,7 +272,9 @@ func TestFleet_FailureAndSilentRatesWithin5Percent(t *testing.T) {
 	waitFor(t, 20*time.Second, "1000 команд выданы и обработаны", func() bool {
 		_, _, reported, delivered, _, _ := s.snapshot()
 		silent := counterSum(t, m.Registry(), "router_emulator_silent_total", "", "")
-		return len(delivered) == total && float64(reported)+silent == total
+		// Заглушка видит ответ раньше, чем вызов возвращается эмулятору и растёт его счётчик: ждём и счётчик
+		counted := counterSum(t, m.Registry(), "router_emulator_reports_total", "", "")
+		return len(delivered) == total && float64(reported)+silent == total && counted == float64(reported)
 	})
 
 	_, verifyFail, reported, delivered, reports, nonces := s.snapshot()
@@ -487,6 +489,7 @@ func TestNewFleet_RejectsBadSettings(t *testing.T) {
 		{"доля молчания < 0", func(s *emulator.Settings) { s.SilentRate = -0.1 }},
 		{"отказы + молчание > 1", func(s *emulator.Settings) { s.FailureRate, s.SilentRate = 0.7, 0.6 }},
 		{"срок вызова 0", func(s *emulator.Settings) { s.CallTimeout = 0 }},
+		{"срок потока 0 в режиме watch", func(s *emulator.Settings) { s.Mode = emulator.ModeWatch; s.WatchTimeout = 0 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

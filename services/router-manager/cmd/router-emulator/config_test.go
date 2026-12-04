@@ -16,19 +16,20 @@ var testKey = base64.StdEncoding.EncodeToString([]byte("тестовый-клю�
 // fullEnv — полный набор переменных эмулятора и подписи.
 func fullEnv() map[string]string {
 	return map[string]string{
-		"EMULATOR_MODE":              "poll",
-		"EMULATOR_ROUTERS":           "20",
-		"EMULATOR_POLL_INTERVAL":     "10s",
-		"EMULATOR_EXEC_DELAY":        "2s",
-		"EMULATOR_CALL_TIMEOUT":      "5s",
-		"EMULATOR_FAILURE_RATE":      "0.1",
-		"EMULATOR_SILENT_RATE":       "0.05",
-		"EMULATOR_ROUTER_PREFIX":     "emu-router-",
-		"EMULATOR_TARGET":            "dns:///router-manager:9090",
-		"EMULATOR_METRICS_PORT":      "8082",
-		"ROUTER_AUTH_KEYS":           "k1:" + testKey,
-		"ROUTER_AUTH_CURRENT_KEY_ID": "k1",
-		"ROUTER_AUTH_MAX_SKEW":       "60s",
+		"EMULATOR_MODE":                 "poll",
+		"EMULATOR_ROUTERS":              "20",
+		"EMULATOR_POLL_INTERVAL":        "10s",
+		"EMULATOR_EXEC_DELAY":           "2s",
+		"EMULATOR_CALL_TIMEOUT":         "5s",
+		"EMULATOR_WATCH_STREAM_TIMEOUT": "11m",
+		"EMULATOR_FAILURE_RATE":         "0.1",
+		"EMULATOR_SILENT_RATE":          "0.05",
+		"EMULATOR_ROUTER_PREFIX":        "emu-router-",
+		"EMULATOR_TARGET":               "dns:///router-manager:9090",
+		"EMULATOR_METRICS_PORT":         "8082",
+		"ROUTER_AUTH_KEYS":              "k1:" + testKey,
+		"ROUTER_AUTH_CURRENT_KEY_ID":    "k1",
+		"ROUTER_AUTH_MAX_SKEW":          "60s",
 	}
 }
 
@@ -46,7 +47,7 @@ func TestLoadSettings_ParsesEnvironment(t *testing.T) {
 		t.Fatalf("loadSettings: %v", err)
 	}
 	if set.Routers != 20 || set.Prefix != "emu-router-" || set.PollInterval != 10*time.Second ||
-		set.ExecDelay != 2*time.Second || set.CallTimeout != 5*time.Second || set.FailureRate != 0.1 || set.SilentRate != 0.05 {
+		set.ExecDelay != 2*time.Second || set.CallTimeout != 5*time.Second || set.WatchTimeout != 11*time.Minute || set.FailureRate != 0.1 || set.SilentRate != 0.05 {
 		t.Errorf("параметры флота: %+v", set)
 	}
 	if set.StartJitter != set.PollInterval || set.Seed != 99 {
@@ -80,6 +81,8 @@ func TestLoadSettings_RejectsBadValues(t *testing.T) {
 		{"routers не число", "EMULATOR_ROUTERS", "many"},
 		{"routers ноль", "EMULATOR_ROUTERS", "0"},
 		{"интервал не длительность", "EMULATOR_POLL_INTERVAL", "10"},
+		{"срок потока не длительность", "EMULATOR_WATCH_STREAM_TIMEOUT", "11"},
+		{"срок потока ноль", "EMULATOR_WATCH_STREAM_TIMEOUT", "0s"},
 		{"отказы больше 1", "EMULATOR_FAILURE_RATE", "1.5"},
 		{"молчание не число", "EMULATOR_SILENT_RATE", "x"},
 		{"порт вне диапазона", "EMULATOR_METRICS_PORT", "70000"},

@@ -359,7 +359,7 @@ func TestWatchFleetOfRoutersOnTwoInstances(t *testing.T) {
 	const routers, commands = 10, 100
 	rec := newRecorder()
 	set := emulator.Settings{
-		Mode: emulator.ModeWatch, CallTimeout: 5 * time.Second, Routers: routers, Prefix: prefix,
+		Mode: emulator.ModeWatch, CallTimeout: 5 * time.Second, WatchTimeout: time.Minute, Routers: routers, Prefix: prefix,
 		PollInterval: time.Hour, ExecDelay: 10 * time.Millisecond, Seed: 5,
 	}
 	fleet := startMultiFleet(t, []string{a.Addr(), b.Addr()}, set, rec)

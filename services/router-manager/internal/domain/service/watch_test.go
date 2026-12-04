@@ -25,6 +25,10 @@ var (
 type syncStore struct {
 	mu     sync.Mutex
 	issues int
+	// firstDelay — пауза перед самой первой выдачей хранилища: поток стартует поздно (нагруженная машина), и команда,
+	// созданная тестом сразу после открытия потока, успевает попасть в хранилище до первой проверки.
+	firstDelay time.Duration
+	delayed    atomic.Bool
 	port.CommandStore
 }
 
@@ -35,6 +39,9 @@ func (s *syncStore) Create(ctx context.Context, cmd model.Command) (model.Comman
 }
 
 func (s *syncStore) IssueNext(ctx context.Context, routerID string) (*model.Command, bool, error) {
+	if s.firstDelay > 0 && s.delayed.CompareAndSwap(false, true) {
+		time.Sleep(s.firstDelay)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.issues++
@@ -136,7 +143,7 @@ const longFallback = time.Hour
 func newWatchFixture(fallback time.Duration) *watchFixture {
 	log := &[]string{}
 	clock := &fakeClock{now: t0.Add(time.Minute)}
-	st := &syncStore{CommandStore: newFakeStore(clock, log)}
+	st := &syncStore{CommandStore: newFakeStore(clock, log), firstDelay: 40 * time.Millisecond}
 	wakes := newFakeWakeups()
 	m := newFakeWatchMetrics()
 	svc := NewCommandService(st, newFakeCache(log), m, clock, &fakeIDs{}, slog.New(slog.DiscardHandler), defaultOpts)
@@ -162,13 +169,25 @@ type stream struct {
 	cancel context.CancelFunc
 }
 
-func (w *watchFixture) open(router string, send func(model.Command) error) *stream {
+// open запускает Watch и возвращается, когда поток сделал первую проверку базы: подписка на сигналы оформлена раньше
+// (Watch подписывается до проверки), а команда, созданная тестом после open, доставляется по сигналу или резервом, а не
+// первой проверкой (`initial`). Паузой фиксированной длины это не ловится: на нагруженной машине горутина стартует позже.
+func (w *watchFixture) open(t *testing.T, router string, send func(model.Command) error) *stream {
+	t.Helper()
+	before := w.store.issueCalls()
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &stream{got: make(chan model.Command, 16), done: make(chan error, 1), cancel: cancel}
 	if send == nil {
 		send = func(c model.Command) error { s.got <- c; return nil }
 	}
 	go func() { s.done <- w.svc.Watch(ctx, router, send) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for w.store.issueCalls() <= before {
+		if time.Now().After(deadline) {
+			t.Fatal("поток не сделал первую проверку базы за 3 с")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	return s
 }
 
@@ -210,7 +229,7 @@ func TestWatchInitialDeliversPendingCommandsInOrder(t *testing.T) {
 	second := w.create(t, routerA, "req-2")
 	w.create(t, routerB, "req-3") // чужой роутер
 
-	s := w.open(routerA, nil)
+	s := w.open(t, routerA, nil)
 	got1, got2 := s.recv(t), s.recv(t)
 
 	if got1.ID != first.ID || got2.ID != second.ID {
@@ -230,7 +249,7 @@ func TestWatchInitialDeliversPendingCommandsInOrder(t *testing.T) {
 
 func TestWatchSignalDeliversCommandWithoutWaitingForFallback(t *testing.T) {
 	w := newWatchFixture(longFallback)
-	s := w.open(routerA, nil)
+	s := w.open(t, routerA, nil)
 	s.expectNone(t, 50*time.Millisecond) // поток открыт, команд нет
 
 	cmd := w.create(t, routerA, "req-1")
@@ -256,7 +275,7 @@ func TestWatchSignalDeliversCommandWithoutWaitingForFallback(t *testing.T) {
 
 func TestWatchSignalForOtherRouterDoesNotDeliver(t *testing.T) {
 	w := newWatchFixture(longFallback)
-	s := w.open(routerA, nil)
+	s := w.open(t, routerA, nil)
 	w.create(t, routerB, "req-1")
 
 	w.wakes.wake(routerB)
@@ -267,7 +286,7 @@ func TestWatchSignalForOtherRouterDoesNotDeliver(t *testing.T) {
 
 func TestWatchFallbackDeliversCommandWithoutSignal(t *testing.T) {
 	w := newWatchFixture(20 * time.Millisecond)
-	s := w.open(routerA, nil)
+	s := w.open(t, routerA, nil)
 	s.expectNone(t, 5*time.Millisecond)
 
 	cmd := w.create(t, routerA, "req-1") // сигнала нет: Redis недоступен или сообщение потеряно
@@ -283,7 +302,7 @@ func TestWatchFallbackDeliversCommandWithoutSignal(t *testing.T) {
 
 func TestWatchTwoStreamsOfOneRouterGetEachCommandExactlyOnce(t *testing.T) {
 	w := newWatchFixture(longFallback)
-	a, b := w.open(routerA, nil), w.open(routerA, nil)
+	a, b := w.open(t, routerA, nil), w.open(t, routerA, nil)
 	const total = 6
 	want := map[string]bool{}
 	for i := range total {
@@ -317,7 +336,7 @@ func TestWatchTwoStreamsOfOneRouterGetEachCommandExactlyOnce(t *testing.T) {
 
 func TestWatchCoalescedSignalsDrainAllPendingCommands(t *testing.T) {
 	w := newWatchFixture(longFallback)
-	s := w.open(routerA, nil)
+	s := w.open(t, routerA, nil)
 	s.expectNone(t, 20*time.Millisecond)
 	for i := range 3 {
 		w.create(t, routerA, "req-"+string(rune('a'+i)))
@@ -332,7 +351,7 @@ func TestWatchCoalescedSignalsDrainAllPendingCommands(t *testing.T) {
 
 func TestWatchCancelStopsStreamAndUnsubscribes(t *testing.T) {
 	w := newWatchFixture(longFallback)
-	s := w.open(routerA, nil)
+	s := w.open(t, routerA, nil)
 	s.expectNone(t, 20*time.Millisecond)
 	if n := w.wakes.active(routerA); n != 1 {
 		t.Fatalf("подписок = %d, want 1", n)
@@ -352,7 +371,7 @@ func TestWatchSubscribesBeforeFirstIssue(t *testing.T) {
 	issuesAtSubscribe.Store(-1)
 	w.wakes.onSubscribe = func() { issuesAtSubscribe.Store(int64(w.store.issueCalls())) }
 
-	s := w.open(routerA, nil)
+	s := w.open(t, routerA, nil)
 	s.expectNone(t, 20*time.Millisecond)
 
 	// Сигнал, пришедший между первой проверкой базы и подпиской, потерялся бы до ближайшего резерва.
@@ -367,7 +386,7 @@ func TestWatchSendErrorEndsStreamAndLeavesCommandSent(t *testing.T) {
 	cmd := w.create(t, routerA, "req-1")
 	broken := errors.New("поток оборван")
 
-	s := w.open(routerA, func(model.Command) error { return broken })
+	s := w.open(t, routerA, func(model.Command) error { return broken })
 
 	select {
 	case err := <-s.done:
@@ -391,7 +410,7 @@ func TestWatchStorageErrorEndsStreamAsUnavailable(t *testing.T) {
 	w := newWatchFixture(longFallback)
 	w.store.CommandStore.(*fakeStore).issueErr = errors.New("connection refused")
 
-	s := w.open(routerA, nil)
+	s := w.open(t, routerA, nil)
 
 	select {
 	case err := <-s.done:

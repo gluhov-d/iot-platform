@@ -146,3 +146,45 @@ func TestWakeResubscribesAfterRedisPause(t *testing.T) {
 		t.Fatal("после паузы Redis сигнал не приходит за 30 с: подписка не восстановилась")
 	}
 }
+
+// Разрыв подписки: пока приём сигналов экземпляра остановлен, сообщения Pub/Sub пропадают и после восстановления подписки
+// не приходят (ADR-0028: команду в этом окне возвращает только резервная проверка базы); новые сигналы приходят.
+func TestWakeSignalPublishedWhileSubscriptionIsDownIsLost(t *testing.T) {
+	p := startPlatform(t)
+	c := p.productionClient(t)
+	warm(t, c)
+
+	first := NewWake(c, slog.New(slog.DiscardHandler))
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { first.Run(ctx); close(done) }()
+	ch, cancelSub := first.Subscribe("router-a")
+	if !notifyUntil(t, first, "router-a", ch, 10*time.Second) {
+		t.Fatal("до разрыва сигнал не приходит")
+	}
+	cancelSub()
+	stop()
+	select {
+	case <-done: // подписка на канал закрыта: начался разрыв
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run не завершился за 5 с после отмены")
+	}
+
+	pubCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := NewWake(c, nil).Notify(pubCtx, "router-a"); err != nil {
+		t.Fatalf("Notify при закрытой подписке: %v", err)
+	}
+
+	second := startWake(t, c)
+	ch2, cancelSub2 := second.Subscribe("router-a")
+	defer cancelSub2()
+	select {
+	case <-ch2:
+		t.Fatal("сигнал, опубликованный при закрытой подписке, пришёл после её восстановления")
+	case <-time.After(time.Second):
+	}
+	if !notifyUntil(t, second, "router-a", ch2, 10*time.Second) {
+		t.Fatal("после восстановления подписки новый сигнал не приходит")
+	}
+}

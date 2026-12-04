@@ -28,6 +28,11 @@ type Settings struct {
 	// CallTimeout — срок одного вызова PollCommand или ReportResult (EMULATOR_CALL_TIMEOUT): сервер молчит — вызов прерывается,
 	// роутер опрашивает снова (Constitution IV: у каждого исходящего вызова есть тайм-аут).
 	CallTimeout time.Duration
+	// WatchTimeout — срок одного потока WatchCommands (EMULATOR_WATCH_STREAM_TIMEOUT), только в режиме watch: штатно поток
+	// закрывает сервер по ROUTER_WATCH_MAX_DURATION, срок эмулятора больше него и нужен, когда сервер молчит и поток не
+	// закрывает (Constitution IV: у каждого исходящего вызова есть тайм-аут). Поток прерван по сроку — роутер опрашивает
+	// и снова пробует поток.
+	WatchTimeout time.Duration
 	// ExecDelay — задержка исполнения команды перед ответом (EMULATOR_EXEC_DELAY).
 	ExecDelay time.Duration
 	// FailureRate — доля команд, на которые роутер отвечает FAILED; считается по всем командам.
@@ -51,6 +56,8 @@ func (s Settings) validate() error {
 		return errors.New("emulator: интервал опроса должен быть положительным")
 	case s.CallTimeout <= 0:
 		return errors.New("emulator: срок вызова должен быть положительным")
+	case s.Mode == ModeWatch && s.WatchTimeout <= 0:
+		return errors.New("emulator: срок потока должен быть положительным в режиме watch")
 	case s.StartJitter < 0:
 		return errors.New("emulator: сдвиг старта не может быть отрицательным")
 	case s.ExecDelay < 0:

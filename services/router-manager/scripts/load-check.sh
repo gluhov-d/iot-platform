@@ -7,10 +7,13 @@
 #
 # services/router-manager/scripts/load-check.sh      (или make rm-load)
 #
-# Только для ОДНОРАЗОВОГО проверочного стенда (отдельный COMPOSE_PROJECT_NAME): скрипт пересоздаёт router-manager и,
-# если задано RM_LOAD_RESTART_POSTGRES=yes, перезапускает postgres стенда с pg_stat_statements (том остаётся).
+# Только для ОДНОРАЗОВОГО проверочного стенда (отдельный COMPOSE_PROJECT_NAME): скрипт пересоздаёт router-manager,
+# очищает очередь команд (TRUNCATE router_commands CASCADE) и, если задано RM_LOAD_RESTART_POSTGRES=yes, перезапускает
+# postgres стенда с pg_stat_statements (том остаётся). Данные стенда уничтожаются, поэтому без RM_LOAD_CONFIRM_DISPOSABLE=yes
+# скрипт отказывается работать, не тронув стенд (так же, как make backup-check требует CONFIRM=yes).
 # Стенд поднят: make up PROFILES=observability, make rm-emulator-up (эмулятор флота скрипт останавливает на время прогона).
 #
+# Обязательное подтверждение: RM_LOAD_CONFIRM_DISPOSABLE=yes (стенд одноразовый, его данные не жалко).
 # Параметры (необязательные, переменные RM_LOAD_*): ROUTERS (по умолчанию 2000), POLL_INTERVAL (1s), DURATION (60s),
 # PROFILE_SECONDS (20), OUT (каталог результатов, по умолчанию /tmp/rm-load-<время>), COMPARE_WATCH (yes; no — только
 # прогоны кэша), CREATE_WORKERS (4 — параллельных создателей команд; скорость ограничена запуском контейнера grpcurl на
@@ -73,6 +76,11 @@ wait_healthy() {
   done
   fail "router-manager не стал healthy за 120 с"
 }
+
+# Подтверждение до любых действий над стендом: очередь команд очищается, данные пропадают
+env_dump="$("${COMPOSE[@]}" config --environment < /dev/null 2>/dev/null)" || env_dump=""
+[ "${RM_LOAD_CONFIRM_DISPOSABLE:-}" = "yes" ] \
+  || fail "скрипт очищает очередь команд и пересоздаёт router-manager в проекте Compose '$(env_value COMPOSE_PROJECT_NAME)': только для одноразового стенда; подтверждение — RM_LOAD_CONFIRM_DISPOSABLE=yes"
 
 say "pg_stat_statements"
 libs="$(psql_commands 'SHOW shared_preload_libraries;' 2>/dev/null)"

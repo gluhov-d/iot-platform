@@ -370,7 +370,7 @@ rm-emulator-up: ## Поднять эмулятор роутеров (профи�
 	@$(COMPOSE) --profile emulator ps --format '{{.Service}} {{.State}}' router-emulator
 rm-quick-check: ## Быстрая проверка поднятого стенда router-manager: выдача и ответ, зависшая команда, оповещение, отказ без токена (scripts/quick-check.sh)
 	@$(RM_DIR)/scripts/quick-check.sh
-rm-load: ## Нагрузочная проверка router-manager (FR-027) на ОДНОРАЗОВОМ стенде: кэш вкл/выкл, pg_stat_statements, профиль CPU (scripts/load-check.sh)
+rm-load: ## Нагрузочная проверка router-manager (FR-027) на ОДНОРАЗОВОМ стенде, очищает очередь команд: RM_LOAD_CONFIRM_DISPOSABLE=yes обязательно (scripts/load-check.sh)
 	@$(RM_DIR)/scripts/load-check.sh
 schemas-register: ## Зарегистрировать схемы avros в Schema Registry (FULL_TRANSITIVE) одноразовой задачей compose (Schema Registry поднимает сама)
 	@echo "==> Schema Registry: регистрация схем avros"

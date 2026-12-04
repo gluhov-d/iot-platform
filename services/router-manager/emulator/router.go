@@ -107,7 +107,7 @@ func (r *router) watchOnce(ctx context.Context, wg *sync.WaitGroup) error {
 		r.log.Error("подпись открытия потока не сформирована", "err", err.Error())
 		return err
 	}
-	streamCtx, cancel := context.WithCancel(callCtx)
+	streamCtx, cancel := context.WithTimeout(callCtx, r.set.WatchTimeout) // сервер молчит — поток прерывается по сроку
 	defer cancel()
 	stream, err := r.client.WatchCommands(streamCtx, &routerv1.WatchCommandsRequest{})
 	if err != nil {

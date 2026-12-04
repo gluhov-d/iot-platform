@@ -68,6 +68,12 @@ func loadSettings(lookup lookupFunc, seed int64) (emulator.Settings, runtimeConf
 	if set.CallTimeout, err = time.ParseDuration(raw); err != nil {
 		return set, rc, errors.New("переменная EMULATOR_CALL_TIMEOUT: нужна длительность, например 5s")
 	}
+	if raw, err = required(lookup, "EMULATOR_WATCH_STREAM_TIMEOUT"); err != nil {
+		return set, rc, err
+	}
+	if set.WatchTimeout, err = time.ParseDuration(raw); err != nil {
+		return set, rc, errors.New("переменная EMULATOR_WATCH_STREAM_TIMEOUT: нужна длительность, например 11m")
+	}
 	if raw, err = required(lookup, "EMULATOR_FAILURE_RATE"); err != nil {
 		return set, rc, err
 	}
@@ -112,6 +118,9 @@ func validateSettings(set emulator.Settings) error {
 	}
 	if set.CallTimeout <= 0 {
 		return errors.New("переменная EMULATOR_CALL_TIMEOUT: должна быть положительной")
+	}
+	if set.WatchTimeout <= 0 {
+		return errors.New("переменная EMULATOR_WATCH_STREAM_TIMEOUT: должна быть положительной")
 	}
 	if set.ExecDelay < 0 {
 		return errors.New("переменная EMULATOR_EXEC_DELAY: не может быть отрицательной")

@@ -83,7 +83,7 @@ func cmdCreatedAt(id string, created time.Time) *routerv1.RouterCommand {
 
 func watchSettings(prefix string) emulator.Settings {
 	return emulator.Settings{
-		Mode: emulator.ModeWatch, CallTimeout: 2 * time.Second, Routers: 1, Prefix: prefix,
+		Mode: emulator.ModeWatch, CallTimeout: 2 * time.Second, WatchTimeout: 5 * time.Second, Routers: 1, Prefix: prefix,
 		PollInterval: time.Hour, Seed: 1,
 	}
 }
@@ -185,6 +185,29 @@ func TestFleetWatch_ReconnectsAfterOKEndWithFreshSignature(t *testing.T) {
 	}
 }
 
+// Сервер открыл поток и молчит (соединение потеряно без закрытия): поток прерывается по сроку EMULATOR_WATCH_STREAM_TIMEOUT,
+// роутер опрашивает и снова пробует поток (Constitution IV: у каждого исходящего вызова есть тайм-аут).
+func TestFleetWatch_SilentStreamIsAbortedByStreamTimeout(t *testing.T) {
+	kr := testKeyring(t)
+	script := func(_ int, _ string, srv watchStream) error {
+		<-srv.Context().Done() // ничего не шлёт и не закрывает поток
+		return nil
+	}
+	s := newWatchStub(kr, queuesFor("w-", 1, 1), script)
+	m := emulator.NewMetrics()
+	set := watchSettings("w-")
+	set.WatchTimeout = 300 * time.Millisecond
+	_, _ = runFleet(t, startWatchBufconn(t, s), kr, set, m) // PollInterval — час: опрос возможен только после обрыва потока
+
+	waitFor(t, 5*time.Second, "молчащий поток прерван по сроку, роутер опросил и получил команду", func() bool {
+		polls, _, reported, _, _, _ := s.snapshot()
+		return polls >= 1 && reported == 1
+	})
+	if got := counterSum(t, m.Registry(), "router_emulator_watch_streams_total", "result", "error"); got < 1 {
+		t.Errorf("watch_streams_total{result=error} = %v, want не меньше 1: обрыв по сроку считается ошибкой потока", got)
+	}
+}
+
 // Поток отклонён (предел потоков, метод не поддержан): роутер возвращается к опросу, затем снова пробует поток.
 func TestFleetWatch_FallsBackToPollingWhenStreamIsRejectedThenRetries(t *testing.T) {
 	kr := testKeyring(t)
@@ -249,7 +272,7 @@ func TestFleetPoll_RecordsDeliveryDelayFromCreatedAt(t *testing.T) {
 func TestFleet_ModeValidation(t *testing.T) {
 	kr := testKeyring(t)
 	client := startBufconn(t, newStub(kr, nil))
-	base := emulator.Settings{CallTimeout: time.Second, Routers: 1, Prefix: "m-", PollInterval: time.Second}
+	base := emulator.Settings{CallTimeout: time.Second, WatchTimeout: time.Second, Routers: 1, Prefix: "m-", PollInterval: time.Second}
 	for mode, ok := range map[string]bool{"": true, "poll": true, "watch": true, "stream": false, "WATCH": false} {
 		set := base
 		set.Mode = mode
