@@ -364,7 +364,9 @@
   (создание → выдача), `router_manager_command_completion_seconds{outcome}` (выдача → ответ), `router_manager_commands_stuck_total{type}`,
   `router_manager_cache_errors_total{op}`, `router_manager_late_reports_total`, `router_manager_replay_checks_total{store,result}`
   (`store` = `redis` | `postgres`, `result` = `accepted` | `replay` | `error`), `router_manager_events_pending` (неотправленные
-  события outbox), `router_manager_auth_failures_total{reason}`, `grpc_server_handled_total`/`grpc_server_handling_seconds`;
+  события outbox), `router_manager_watch_streams` (открытые потоки `WatchCommands` экземпляра),
+  `router_manager_watch_deliveries_total{trigger}` (`trigger` = `initial` | `notify` | `fallback`: проверка базы при открытии потока, по
+  сигналу, по резервному таймеру; FR-027, ADR-0028), `router_manager_auth_failures_total{reason}`, `grpc_server_handled_total`/`grpc_server_handling_seconds`;
   без меток `router_id` и `command_id`.
   *Проверка*: `curl` метрик внутри сети — все имена есть; `make obs-check` проходит со всеми запросами новой панели.
 - **FR-023**: Логи JSON в stdout с `traceId`, `spanId`, `level`, `msg`, `event` → Alloy → Loki; тела запросов и метаданные
