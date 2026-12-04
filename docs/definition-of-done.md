@@ -450,7 +450,7 @@ MinIO, оба сборщика), логи процессора в Loki, соде
   опросом — protos 1.1.0 (совместимое добавление), сигнал Redis Pub/Sub и резервная проверка `ROUTER_WATCH_FALLBACK_INTERVAL`,
   пределы `ROUTER_WATCH_MAX_STREAMS`/`ROUTER_WATCH_MAX_DURATION` (ADR-0028, R28); `ROUTER_PPROF_ENABLED` (pprof только по
   включению); пул объектов на подписи (`sync.Pool`); эмулятор `EMULATOR_MODE=poll|watch`, нагрузочная проверка `make rm-load`.
-  В `.env` стенда добавляются `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_*`, `EMULATOR_MODE` (значения — в `.env.example`).
+  В `.env` стенда добавляются `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_*`, `EMULATOR_MODE`, `EMULATOR_WATCH_STREAM_TIMEOUT` (значения — в `.env.example`).
 - Проверки: `make rm-test`, `make rm-coverage`, `make rm-it`, `make rm-quick-check` — порядок и требования в разделе 24 README;
   потоковая выдача и нагрузочный прогон — разделы 24.11 и 24.12, результаты прогона — `docs/load/router-manager-load.md`
   (числа стенда вносятся только после реального прогона).
