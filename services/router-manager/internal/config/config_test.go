@@ -52,6 +52,7 @@ func validEnv() map[string]string {
 		"KEYCLOAK_ISSUER_URI":             "http://localhost:8080/realms/iot-platform",
 		"KEYCLOAK_JWK_SET_URI":            "http://keycloak:8080/realms/iot-platform/protocol/openid-connect/certs",
 		"KEYCLOAK_JWK_READ_TIMEOUT":       "2s",
+		"KEYCLOAK_JWK_REFRESH_INTERVAL":   "1h",
 		"JWT_CLOCK_SKEW":                  "30s",
 		"ROUTER_GRPC_REFLECTION":          "true",
 		"ROUTER_MAX_CONCURRENT_STREAMS":   "1000",
@@ -92,6 +93,9 @@ func TestLoad_ValidEnvironmentFillsConfig(t *testing.T) {
 	}
 	if cfg.RequestTimeout != 2*time.Second {
 		t.Errorf("RequestTimeout = %v, ожидалось 2s", cfg.RequestTimeout)
+	}
+	if cfg.Keycloak.JWKRefreshInterval != time.Hour {
+		t.Errorf("JWKRefreshInterval = %v, ожидался 1h (KEYCLOAK_JWK_REFRESH_INTERVAL)", cfg.Keycloak.JWKRefreshInterval)
 	}
 	wantNodes := []string{"redis-sentinel-1:26379", "redis-sentinel-2:26379", "redis-sentinel-3:26379"}
 	if !reflect.DeepEqual(cfg.Redis.SentinelNodes, wantNodes) || cfg.Redis.MasterName != "platform-redis" ||
@@ -335,6 +339,8 @@ func TestLoad_InvalidScalarValuesAreRejected(t *testing.T) {
 		{"ROUTER_NEG_CACHE_ENABLED", "yes"},
 		{"ROUTER_MAX_CONCURRENT_STREAMS", "0"},
 		{"ROUTER_MANAGER_DB_URL", "jdbc:postgresql://postgres:5432/iot_commands"},
+		{"KEYCLOAK_JWK_REFRESH_INTERVAL", "0s"},
+		{"KEYCLOAK_JWK_REFRESH_INTERVAL", "hourly"},
 		{"ROUTER_AUTH_MODE_POLL", "0s"},
 		{"ROUTER_AUTH_MODE_POLL", "soon"},
 	}

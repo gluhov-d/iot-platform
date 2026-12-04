@@ -40,7 +40,7 @@ func runTwoInstances(t *testing.T, prefix string, stopMid bool) {
 	a := startInstance(t, instanceOpts{})
 	b := startInstance(t, instanceOpts{})
 	rec := newRecorder()
-	set := emulator.Settings{
+	set := emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers:      twoRouters,
 		Prefix:       prefix,
 		PollInterval: 50 * time.Millisecond,

@@ -16,11 +16,10 @@
 #      (/api/prometheus/grafana/api/v1/alerts);
 #   6. вызов без токена → Unauthenticated.
 #
-# Сроки ожидания зависшей команды (шаг 4-5):
-#   ROUTER_COMMAND_SENT_TIMEOUT (60 с) + ROUTER_STUCK_SCAN_INTERVAL (10 с) + интервал правила Grafana (10 с) = 80 с;
-#   запас 30 с на отправку журнала Alloy и Loki: шаг 4 ждёт до 110 с. Оповещение (шаг 5) после TIMEOUT - до 60 с
-#   (публикация событий ROUTER_EVENT_PUBLISH_INTERVAL 2 с, доставка журнала, интервал правила 10 с).
-#   Запас шагов задаётся константой CHECK_SLACK (по умолчанию 30 с, переопределяется RM_CHECK_SLACK).
+# Срок зависшей команды (шаги 4-5) — SC-004: FAILED (TIMEOUT) и экземпляр оповещения не позже ROUTER_COMMAND_SENT_TIMEOUT + 60 с
+#   от выдачи, один общий срок на оба шага (без запаса сверх спецификации). Состав: ROUTER_COMMAND_SENT_TIMEOUT + проход зависших
+#   (ROUTER_STUCK_SCAN_INTERVAL) + публикация событий (ROUTER_EVENT_PUBLISH_INTERVAL) + доставка журнала Alloy → Loki + интервал правила Grafana.
+#   Не укладывается — [FAIL]: это нарушение SC-004, а не повод увеличить срок. CHECK_SLACK (RM_CHECK_SLACK, 30 с) — только у шага 3.
 #
 # Секреты (клиента Keycloak, учётка Grafana) читаются из корневого .env через docker compose config --environment
 # (как в scripts device-service) и не выводятся: ни в вывод, ни в командную строку (передаются через stdin curl).
@@ -35,7 +34,6 @@ COMPOSE=(docker compose --env-file "${ROOT_DIR}/.env" -f "${ROOT_DIR}/infrastruc
 NET="iot-net"
 GRPC_IMAGE="fullstorydev/grpcurl:v1.9.3"
 EXPECTED_REPLICAS=2
-RULE_INTERVAL=10        # интервал группы правила RouterManagerCommandStuck (infrastructure/config/grafana/provisioning)
 CHECK_SLACK="${RM_CHECK_SLACK:-30}"
 RUN_ID="$(date +%s)-${RANDOM}"
 SILENT_ID="qc-silent-${RUN_ID}"
@@ -92,8 +90,8 @@ EMU_EXEC="$(to_sec "$(env_value EMULATOR_EXEC_DELAY)")"
 EMU_PREFIX="$(env_value EMULATOR_ROUTER_PREFIX)"
 [[ -n "${GRPC_PORT}" && -n "${SENT_TIMEOUT}" && -n "${SCAN_INTERVAL}" && -n "${EMU_PREFIX}" ]] \
   || fail "в .env не заданы ROUTER_MANAGER_GRPC_PORT, ROUTER_COMMAND_SENT_TIMEOUT, ROUTER_STUCK_SCAN_INTERVAL или EMULATOR_ROUTER_PREFIX"
-STUCK_WAIT=$(( SENT_TIMEOUT + SCAN_INTERVAL + RULE_INTERVAL + CHECK_SLACK ))
-ALERT_WAIT=$(( 60 + CHECK_SLACK ))
+STUCK_BUDGET=60          # SC-004: сверх ROUTER_COMMAND_SENT_TIMEOUT
+STUCK_WAIT=$(( SENT_TIMEOUT + STUCK_BUDGET ))
 EMU_WAIT=$(( EMU_POLL + EMU_EXEC + CHECK_SLACK ))
 
 # ------------------------------------------------------------------------------
@@ -193,10 +191,12 @@ out="$(rpc "${ADMIN_SVC}/GetCommand" "{\"command_id\":\"${SILENT_CMD}\"}" "${AUT
 [[ "$(printf '%s\n' "${out}" | field status)" == "COMMAND_STATUS_SENT" ]] \
   || fail "после выдачи статус не SENT: ${out}"
 ok "command ${SILENT_CMD} выдана молчащему роутеру ${SILENT_ID}: SENT, ответа не будет"
+SENT_AT="$(date +%s)"
+STUCK_DEADLINE=$(( SENT_AT + STUCK_WAIT ))   # общий срок шагов 5 и 6 (SC-004)
 
 # ------------------------------------------------------------------------------
 next "Stuck command becomes FAILED (TIMEOUT) within ${STUCK_WAIT} s"
-deadline=$(( $(date +%s) + STUCK_WAIT ))
+deadline=${STUCK_DEADLINE}
 status=""; reason=""
 while [[ $(date +%s) -lt ${deadline} ]]; do
   out="$(rpc "${ADMIN_SVC}/GetCommand" "{\"command_id\":\"${SILENT_CMD}\"}" "${AUTH}")" || fail "GetCommand: ${out}"
@@ -210,13 +210,13 @@ done
 ok "${SILENT_CMD}: FAILED (TIMEOUT)"
 
 # ------------------------------------------------------------------------------
-next "Grafana shows an Alerting instance for ${SILENT_CMD} (RouterManagerCommandStuck)"
+next "Grafana shows an Alerting instance for ${SILENT_CMD} (RouterManagerCommandStuck) within the same ${STUCK_WAIT} s from issue (SC-004)"
 gport="$("${COMPOSE[@]}" port grafana 3000 < /dev/null 2>/dev/null | sed -n '1s/.*:\([0-9][0-9]*\)$/\1/p')"
 gadmin="$(env_value GRAFANA_ADMIN_USER)"
 gpass="$(env_value GRAFANA_ADMIN_PASSWORD)"
 [[ -n "${gport}" && -n "${gadmin}" && -n "${gpass}" ]] \
   || fail "порт Grafana или учётка GRAFANA_ADMIN_* не заданы (профиль observability поднят?)"
-deadline=$(( $(date +%s) + ALERT_WAIT ))
+deadline=${STUCK_DEADLINE}
 found=0
 while [[ $(date +%s) -lt ${deadline} ]]; do
   # Учётка - через stdin (curl -K -), в командной строке её нет
@@ -231,7 +231,7 @@ CFG
   sleep 3
 done
 gpass=""
-[[ ${found} -eq 1 ]] || fail "нет экземпляра Alerting с command_id ${SILENT_CMD} за ${ALERT_WAIT} с; см. провижининг alerting (Grafana: docker compose logs grafana)"
+[[ ${found} -eq 1 ]] || fail "нет экземпляра Alerting с command_id ${SILENT_CMD} за ${STUCK_WAIT} с от выдачи (SC-004); см. провижининг alerting (Grafana: docker compose logs grafana)"
 ok "оповещение RouterManagerCommandStuck с command_id ${SILENT_CMD}: Alerting"
 
 # ------------------------------------------------------------------------------

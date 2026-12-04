@@ -57,6 +57,8 @@ type Config struct {
 	Audience        string
 	ClockSkew       time.Duration
 	JWKSReadTimeout time.Duration
+	// JWKSRefreshInterval — период обновления ключей (KEYCLOAK_JWK_REFRESH_INTERVAL); обязателен, значения по умолчанию нет.
+	JWKSRefreshInterval time.Duration
 }
 
 // Verifier проверяет сервисный токен: RS256 по ключам realm, iss, exp (с ClockSkew), aud, client_id есть, sid нет,
@@ -74,9 +76,12 @@ func NewVerifier(ctx context.Context, cfg Config, logger *slog.Logger) (*Verifie
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if cfg.JWKSRefreshInterval <= 0 {
+		return nil, errors.New("auth: интервал обновления JWKS должен быть положительным (KEYCLOAK_JWK_REFRESH_INTERVAL)")
+	}
 	kf, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{cfg.JWKSURL}, keyfunc.Override{
 		HTTPTimeout:               cfg.JWKSReadTimeout,
-		RefreshInterval:           time.Hour,
+		RefreshInterval:           cfg.JWKSRefreshInterval,
 		RefreshUnknownKID:         rate.NewLimiter(rate.Every(time.Minute), 1),
 		RateLimitWaitMax:          0,
 		NoErrorReturnFirstHTTPReq: boolPtr(false),

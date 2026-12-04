@@ -110,11 +110,12 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 
 	// Строгий старт: без ключей проверки токенов сервис не стартует (иначе молча отвергает все запросы администратора).
 	verifier, err := auth.NewVerifier(ctx, auth.Config{
-		Issuer:          cfg.Keycloak.IssuerURI,
-		JWKSURL:         cfg.Keycloak.JWKSURI,
-		Audience:        cfg.Keycloak.Audience,
-		ClockSkew:       cfg.Keycloak.ClockSkew,
-		JWKSReadTimeout: cfg.Keycloak.JWKReadTimeout,
+		Issuer:              cfg.Keycloak.IssuerURI,
+		JWKSURL:             cfg.Keycloak.JWKSURI,
+		Audience:            cfg.Keycloak.Audience,
+		ClockSkew:           cfg.Keycloak.ClockSkew,
+		JWKSReadTimeout:     cfg.Keycloak.JWKReadTimeout,
+		JWKSRefreshInterval: cfg.Keycloak.JWKRefreshInterval,
 	}, logger)
 	if err != nil {
 		logger.ErrorContext(ctx, "старт прерван: ключи проверки токенов не загружены", "event", "startup_failed",
@@ -194,16 +195,16 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 	publisher := service.NewEventPublisher(events, service.SlogEventLog{Handler: observability.NewEventHandler(stdout)}, logger, cfg.Events.PublishBatch)
 	snapshot := service.NewSnapshot(repo, events, metrics, logger)
 	loops.Add(4)
-	go every(loopCtx, &loops, cfg.Stuck.ScanInterval, "зависшие", logger, func(c context.Context) error {
+	go every(loopCtx, &loops, cfg.Stuck.ScanInterval, cfg.RequestTimeout, "зависшие", logger, func(c context.Context) error {
 		_, err := stuck.Tick(c)
 		return err
 	})
-	go every(loopCtx, &loops, cfg.Events.PublishInterval, "события", logger, func(c context.Context) error {
+	go every(loopCtx, &loops, cfg.Events.PublishInterval, cfg.RequestTimeout, "события", logger, func(c context.Context) error {
 		_, err := publisher.Tick(c)
 		return err
 	})
-	go every(loopCtx, &loops, cfg.Observability.StatusSnapshotInterval, "снимок", logger, snapshot.Tick)
-	go every(loopCtx, &loops, cfg.Auth.ModePoll, "режим", logger, func(c context.Context) error {
+	go every(loopCtx, &loops, cfg.Observability.StatusSnapshotInterval, cfg.RequestTimeout, "снимок", logger, snapshot.Tick)
+	go every(loopCtx, &loops, cfg.Auth.ModePoll, cfg.RequestTimeout, "режим", logger, func(c context.Context) error {
 		guard.RefreshMode(c)
 		return nil
 	})
@@ -330,8 +331,9 @@ func reversed(closers []closer) []closer {
 	return out
 }
 
-// every вызывает tick каждые interval до отмены ctx; ошибка прохода — в журнал, таймер продолжает работу.
-func every(ctx context.Context, wg *sync.WaitGroup, interval time.Duration, name string, logger *slog.Logger, tick func(context.Context) error) {
+// every вызывает tick каждые interval до отмены ctx; у каждого прохода срок timeout (Constitution IV: у каждого
+// исходящего вызова есть тайм-аут); ошибка прохода — в журнал, таймер продолжает работу.
+func every(ctx context.Context, wg *sync.WaitGroup, interval, timeout time.Duration, name string, logger *slog.Logger, tick func(context.Context) error) {
 	defer wg.Done()
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -340,7 +342,10 @@ func every(ctx context.Context, wg *sync.WaitGroup, interval time.Duration, name
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := tick(ctx); err != nil && ctx.Err() == nil {
+			tickCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := tick(tickCtx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
 				logger.WarnContext(ctx, "проход завершился с ошибкой", "loop", name, "reason", err.Error())
 			}
 		}

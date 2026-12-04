@@ -3,6 +3,7 @@
 package it
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -92,5 +93,38 @@ func TestCommandIssuedByThirdPoll(t *testing.T) {
 	t.Logf("RESULT_POLL_NUMBER=%d", got)
 	if got == 0 {
 		t.Errorf("команда не получена за три опроса после создания")
+	}
+}
+
+// FR-004: после ответа CreateCommand запись «нет команды» роутера удалена, а поколение роутера в Redis изменилось.
+func TestCreateClearsNoneKeyAndBumpsGeneration(t *testing.T) {
+	resetReplayMode(t)
+	inst := startInstance(t, instanceOpts{env: quietLoops(nil)})
+	kr := stk.keyring()
+	cli := p6cDialAgent(t, inst.Addr())
+	admin := dialAdmin(t, inst.Addr())
+	tok := clientToken(t, "router-manager-consumer")
+	rdb := p6cRedisDirect(t)
+	router := p6cRouterID("p6c04a")
+
+	if _, err := p6cPoll(t, cli, kr, router); err != nil {
+		t.Fatalf("опрос до создания: %v", err)
+	}
+	if n := p6cKeyExists(t, rdb, p6cNoneKey(router)); n != 1 {
+		t.Fatalf("запись «нет команды» не стоит после пустого опроса (EXISTS = %d)", n)
+	}
+	genKey := "router:cmd:gen:v1:" + router
+	before, _ := rdb.Get(context.Background(), genKey).Result()
+
+	created := p6cCreate(t, admin, tok, router)
+	if !created.GetCreated() {
+		t.Fatalf("created = false для новой команды")
+	}
+	if n := p6cKeyExists(t, rdb, p6cNoneKey(router)); n != 0 {
+		t.Errorf("после CreateCommand запись «нет команды» не удалена (EXISTS = %d)", n)
+	}
+	after, err := rdb.Get(context.Background(), genKey).Result()
+	if err != nil || after == "" || after == before {
+		t.Errorf("поколение роутера после CreateCommand: было %q, стало %q, err %v; ожидалось другое значение", before, after, err)
 	}
 }

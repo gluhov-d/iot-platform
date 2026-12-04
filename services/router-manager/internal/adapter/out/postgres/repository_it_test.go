@@ -393,15 +393,22 @@ func TestMorePendingFlag(t *testing.T) {
 	env := startPG(t)
 	ctx := context.Background()
 	repo := NewRepository(env.servicePool(t))
+	var created []string
 	for i := 0; i < 3; i++ {
-		if _, _, err := repo.Create(ctx, newPending(t, "r-more", fmt.Sprintf("req-%d", i))); err != nil {
+		saved, _, err := repo.Create(ctx, newPending(t, "r-more", fmt.Sprintf("req-%d", i)))
+		if err != nil {
 			t.Fatalf("создание: %v", err)
 		}
+		created = append(created, saved.ID)
 	}
+	// Выдача — по порядку создания (FR-006: самая старая NEW), и у первых двух есть ещё NEW.
 	for i, want := range []bool{true, true, false} {
 		cmd, more, err := repo.IssueNext(ctx, "r-more")
 		if err != nil || cmd == nil || more != want {
 			t.Fatalf("выдача %d = cmd %v, more %v, err %v; want more %v", i+1, cmd != nil, more, err, want)
+		}
+		if cmd.ID != created[i] {
+			t.Fatalf("выдача %d вернула команду %s, ожидалась %s (порядок создания)", i+1, cmd.ID, created[i])
 		}
 	}
 	if cmd, more, err := repo.IssueNext(ctx, "r-more"); err != nil || cmd != nil || more {

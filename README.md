@@ -1819,6 +1819,7 @@ N от 1. Команды он получает по опросу, часть —
 | `EMULATOR_ROUTERS` | `20` | число роутеров флота |
 | `EMULATOR_POLL_INTERVAL` | `10s` | период опроса; при `more_pending` опрос сразу |
 | `EMULATOR_EXEC_DELAY` | `2s` | время «выполнения» команды до ответа |
+| `EMULATOR_CALL_TIMEOUT` | `5s` | срок одного вызова `PollCommand` или `ReportResult`; сервер молчит — вызов прерывается, роутер опрашивает снова |
 | `EMULATOR_FAILURE_RATE` | `0.1` | доля команд, на которые роутер отвечает отказом (`ROUTER_FAILED`) |
 | `EMULATOR_SILENT_RATE` | `0.05` | доля команд, которые роутер получает и не подтверждает |
 | `EMULATOR_ROUTER_PREFIX` | `emu-router-` | префикс id роутеров флота |
@@ -1856,6 +1857,7 @@ N от 1. Команды он получает по опросу, часть —
 | `ROUTER_AUTH_REPLAY_TTL` | срок записи принятой подписи в Redis и в `router_auth_replay`; не меньше `2 × ROUTER_AUTH_MAX_SKEW` |
 | `ROUTER_AUTH_MODE_POLL` | период чтения общей отметки режима PostgreSQL (`router_auth_replay_mode`); `1,5 ×` значение должно быть меньше половины `ROUTER_REQUEST_TIMEOUT`, иначе сервис не стартует |
 | `KEYCLOAK_ISSUER_URI`, `KEYCLOAK_JWK_SET_URI`, `KEYCLOAK_JWK_READ_TIMEOUT`, `JWT_CLOCK_SKEW` | проверка сервисных токенов, как у device-service |
+| `KEYCLOAK_JWK_REFRESH_INTERVAL` | период обновления ключей подписи токенов (`1h`); без значения сервис не стартует |
 | `ROUTER_MANAGER_AUDIENCE` | аудитория токена администратора (`router-manager`) |
 | `ROUTER_MANAGER_CONSUMER_SECRET`, `ROUTER_MANAGER_READER_SECRET` | секреты клиентов realm `router-manager-consumer` и `router-manager-reader` (секреты) |
 | `ROUTER_GRPC_REFLECTION` | отражение gRPC для grpcurl (на стенде `true`) |
@@ -1894,9 +1896,9 @@ N от 1. Команды он получает по опросу, часть —
 
 ### 24.8 Тесты
 
-* unit (`make rm-test`, `go test -race ./...`): 460 тестов (167 верхнего уровня, остальные — подтесты), без `DATA RACE`;
-* покрытие строк (`make rm-coverage`): 92,4 %, порог 70 %;
-* интеграционные (`make rm-it`): 62 теста (адаптеры PostgreSQL и Redis — 25, сквозные в `it/` — 37; верхнего уровня 23 и 28) — полный путь, отказ роутера, зависшая команда и оповещение, два экземпляра,
+* unit (`make rm-test`, `go test -race ./...`): 469 тестов (171 верхнего уровня, остальные — подтесты), без `DATA RACE`;
+* покрытие строк (`make rm-coverage`): 92,5 %, порог 70 %;
+* интеграционные (`make rm-it`): 64 теста (адаптеры PostgreSQL и Redis — 25, сквозные в `it/` — 39; верхнего уровня 23 и 30) — полный путь, отказ роутера, зависшая команда и оповещение, два экземпляра,
   негативный кэш, Redis на паузе, авторизация администратора и роутера, повтор подписи (в том числе общий режим PostgreSQL при обрыве Redis у одного экземпляра), строка `command_stuck` при `LOG_LEVEL=ERROR`, сроки и трассы.
 
 ### 24.9 Типовые проблемы

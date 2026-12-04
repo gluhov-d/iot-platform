@@ -166,7 +166,7 @@ func TestEveryTicksUntilCancel(t *testing.T) {
 	var n atomic.Int32
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go every(ctx, &wg, 5*time.Millisecond, "test", slog.New(slog.DiscardHandler),
+	go every(ctx, &wg, 5*time.Millisecond, time.Second, "test", slog.New(slog.DiscardHandler),
 		func(context.Context) error { n.Add(1); return nil })
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -183,4 +183,35 @@ func TestEveryTicksUntilCancel(t *testing.T) {
 	if n.Load() != after {
 		t.Fatal("после отмены таймер продолжил тикать")
 	}
+}
+
+// Проход, который не возвращается, прерывается по сроку: контекст прохода несёт срок, следующий такт выполняется
+// (Constitution IV: у каждого исходящего вызова есть тайм-аут; зависший запрос не останавливает фоновый проход навсегда).
+func TestEveryBoundsTickByTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var started, expired atomic.Int32
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go every(ctx, &wg, 5*time.Millisecond, 20*time.Millisecond, "test", slog.New(slog.DiscardHandler),
+		func(c context.Context) error {
+			started.Add(1)
+			if _, ok := c.Deadline(); !ok {
+				<-ctx.Done() // без срока проход не вернулся бы до отмены всего таймера
+				return ctx.Err()
+			}
+			<-c.Done()
+			expired.Add(1)
+			return c.Err()
+		})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for expired.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if expired.Load() < 2 {
+		t.Fatalf("проходов, прерванных по сроку: %d (начато %d) за 2 с, ожидалось не меньше 2", expired.Load(), started.Load())
+	}
+	cancel()
+	wg.Wait()
 }

@@ -27,8 +27,10 @@ func (k Keyring) Verify(c Call, m Meta, now time.Time) error {
 	if !validRouterID(m.RouterID) || !validTS(m.TS) || !validNonce(m.Nonce) {
 		return ErrFormat
 	}
+	// Подпись — только каноничная запись base64url: иначе одна и та же подпись имеет несколько строк, а ключ
+	// одноразовости (ReplayGuard) строится из строки (FR-018).
 	got, err := base64.RawURLEncoding.DecodeString(m.Sig)
-	if err != nil || len(got) != sha256.Size {
+	if err != nil || len(got) != sha256.Size || base64.RawURLEncoding.EncodeToString(got) != m.Sig {
 		return ErrFormat
 	}
 	if c.RouterID != m.RouterID {

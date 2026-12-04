@@ -255,6 +255,49 @@ func TestVerify_R17Table(t *testing.T) {
 	}
 }
 
+// nonCanonicalSigs — те же 32 байта подписи другой записью base64url: у 43 символов 258 бит на 256 бит данных, два младших
+// бита последнего символа не используются, нестрогий декодер принимает любые (FR-018: повтор той же подписи иной строкой).
+func nonCanonicalSigs(t *testing.T, sig string) []string {
+	t.Helper()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alphabet, sig[len(sig)-1])
+	if last < 0 {
+		t.Fatalf("символ %q вне алфавита base64url", sig[len(sig)-1])
+	}
+	var out []string
+	for low := 0; low < 4; low++ {
+		v := last&^3 | low
+		if v == last {
+			continue
+		}
+		out = append(out, sig[:len(sig)-1]+string(alphabet[v]))
+	}
+	return out
+}
+
+func TestVerify_givenNonCanonicalSig_whenVerify_thenErrFormat(t *testing.T) {
+	k := mustKeyring(t, masterKeys("k1", "master-material"), "k1")
+	c := reportCall()
+	m, err := k.Sign(c, t0)
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if err := k.Verify(c, m, t0); err != nil {
+		t.Fatalf("каноничная подпись отвергнута: %v", err)
+	}
+	variants := nonCanonicalSigs(t, m.Sig)
+	if len(variants) != 3 {
+		t.Fatalf("вариантов записи подписи = %d, ожидалось 3", len(variants))
+	}
+	for _, v := range variants {
+		bad := m
+		bad.Sig = v
+		if err := k.Verify(c, bad, t0); !errors.Is(err, ErrFormat) {
+			t.Errorf("подпись %q (та же, запись иная) принята или отвергнута не ErrFormat: %v", v, err)
+		}
+	}
+}
+
 func TestVerify_TimestampFormatTable(t *testing.T) {
 	k := mustKeyring(t, masterKeys("k1", "master-material-1"), "k1")
 	c := reportCall()

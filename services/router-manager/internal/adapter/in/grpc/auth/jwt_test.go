@@ -82,11 +82,12 @@ func newJWTFixture(t *testing.T) *jwtFixture {
 
 	logs := &bytes.Buffer{}
 	v, err := NewVerifier(context.Background(), Config{
-		Issuer:          testIssuer,
-		JWKSURL:         srv.URL + "/certs",
-		Audience:        testAudience,
-		ClockSkew:       testSkew,
-		JWKSReadTimeout: 2 * time.Second,
+		Issuer:              testIssuer,
+		JWKSURL:             srv.URL + "/certs",
+		Audience:            testAudience,
+		ClockSkew:           testSkew,
+		JWKSReadTimeout:     2 * time.Second,
+		JWKSRefreshInterval: time.Hour,
 	}, slog.New(slog.NewJSONHandler(logs, nil)))
 	if err != nil {
 		t.Fatalf("NewVerifier с настоящим JWKS: %v", err)
@@ -191,11 +192,12 @@ func TestNewVerifier_StrictStart(t *testing.T) {
 
 			start := time.Now()
 			_, err := NewVerifier(context.Background(), Config{
-				Issuer:          testIssuer,
-				JWKSURL:         srv.URL + "/certs",
-				Audience:        testAudience,
-				ClockSkew:       testSkew,
-				JWKSReadTimeout: tt.timeout,
+				Issuer:              testIssuer,
+				JWKSURL:             srv.URL + "/certs",
+				Audience:            testAudience,
+				ClockSkew:           testSkew,
+				JWKSReadTimeout:     tt.timeout,
+				JWKSRefreshInterval: time.Hour,
 			}, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
 			elapsed := time.Since(start)
 
@@ -212,16 +214,33 @@ func TestNewVerifier_StrictStart(t *testing.T) {
 	}
 }
 
+// Интервал обновления JWKS приходит из окружения и обязателен: нулевой — ошибка конструктора, а не зашитый час (Constitution IV).
+func TestNewVerifier_givenZeroRefreshInterval_whenNew_thenError(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	_, err := NewVerifier(context.Background(), Config{
+		Issuer:          testIssuer,
+		JWKSURL:         srv.URL + "/certs",
+		Audience:        testAudience,
+		ClockSkew:       testSkew,
+		JWKSReadTimeout: time.Second,
+	}, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
+	if err == nil || !strings.Contains(err.Error(), "интервал обновления JWKS") {
+		t.Fatalf("ошибка = %v, ожидалась про интервал обновления JWKS", err)
+	}
+}
+
 func TestNewVerifier_UnreachableJWKSFailsStart(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL + "/certs"
 	srv.Close() // адрес закрыт — подключение отвергается
 	_, err := NewVerifier(context.Background(), Config{
-		Issuer:          testIssuer,
-		JWKSURL:         url,
-		Audience:        testAudience,
-		ClockSkew:       testSkew,
-		JWKSReadTimeout: time.Second,
+		Issuer:              testIssuer,
+		JWKSURL:             url,
+		Audience:            testAudience,
+		ClockSkew:           testSkew,
+		JWKSReadTimeout:     time.Second,
+		JWKSRefreshInterval: time.Hour,
 	}, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)))
 	if err == nil {
 		t.Fatal("JWKS недоступен: ожидалась ошибка конструктора")

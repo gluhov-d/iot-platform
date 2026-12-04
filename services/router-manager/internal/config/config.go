@@ -91,8 +91,10 @@ type Keycloak struct {
 	IssuerURI      string
 	JWKSURI        string
 	JWKReadTimeout time.Duration
-	ClockSkew      time.Duration
-	Audience       string
+	// JWKRefreshInterval — период обновления ключей подписи токенов (KEYCLOAK_JWK_REFRESH_INTERVAL).
+	JWKRefreshInterval time.Duration
+	ClockSkew          time.Duration
+	Audience           string
 }
 
 // Observability — журнал, трассы и срок снимка статусов.
@@ -156,11 +158,12 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 		ModePoll:     r.duration("ROUTER_AUTH_MODE_POLL"),
 	}
 	c.Keycloak = Keycloak{
-		IssuerURI:      r.absURL("KEYCLOAK_ISSUER_URI"),
-		JWKSURI:        r.absURL("KEYCLOAK_JWK_SET_URI"),
-		JWKReadTimeout: r.duration("KEYCLOAK_JWK_READ_TIMEOUT"),
-		ClockSkew:      r.duration("JWT_CLOCK_SKEW"),
-		Audience:       r.str("ROUTER_MANAGER_AUDIENCE"),
+		IssuerURI:          r.absURL("KEYCLOAK_ISSUER_URI"),
+		JWKSURI:            r.absURL("KEYCLOAK_JWK_SET_URI"),
+		JWKReadTimeout:     r.duration("KEYCLOAK_JWK_READ_TIMEOUT"),
+		JWKRefreshInterval: r.duration("KEYCLOAK_JWK_REFRESH_INTERVAL"),
+		ClockSkew:          r.duration("JWT_CLOCK_SKEW"),
+		Audience:           r.str("ROUTER_MANAGER_AUDIENCE"),
 	}
 	c.Observability = Observability{
 		OTLPEndpoint:           r.str("OTEL_EXPORTER_OTLP_ENDPOINT"),

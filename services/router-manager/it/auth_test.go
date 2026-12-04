@@ -4,6 +4,7 @@ package it
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,6 +166,35 @@ func TestReplayedRequestRejected(t *testing.T) {
 	}
 	_, err := p6cPollMD(cli, md)
 	p6cExpectCode(t, "повтор того же запроса", err, codes.Unauthenticated, "unauthenticated")
+}
+
+// TestReplayWithNonCanonicalSigRejected — повтор принятого запроса с той же подписью, записанной иначе (два неиспользуемых
+// бита последнего символа base64url), не проходит как «новая» подпись: ключ одноразовости строился бы из другой строки (FR-018).
+func TestReplayWithNonCanonicalSigRejected(t *testing.T) {
+	inst := startInstance(t, instanceOpts{})
+	cli := p6cDialAgent(t, inst.Addr())
+	router := p6cRouterID("p6c33n")
+
+	md := p6cSign(t, stk.keyring(), p6cPollMethod, router, routerauth.Body{})
+	if _, err := p6cPollMD(cli, md); err != nil {
+		t.Fatalf("первый вызов с подписью: %v", err)
+	}
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	sig := md.Get("x-router-sig")[0]
+	last := strings.IndexByte(alphabet, sig[len(sig)-1])
+	if last < 0 {
+		t.Fatalf("символ подписи %q вне алфавита base64url", sig[len(sig)-1])
+	}
+	for low := 0; low < 4; low++ {
+		v := last&^3 | low
+		if v == last {
+			continue
+		}
+		variant := md.Copy()
+		variant.Set("x-router-sig", sig[:len(sig)-1]+string(alphabet[v]))
+		_, err := p6cPollMD(cli, variant)
+		p6cExpectCode(t, "повтор с неканоничной записью подписи", err, codes.Unauthenticated, "unauthenticated")
+	}
 }
 
 func TestTamperedReportRejected(t *testing.T) {

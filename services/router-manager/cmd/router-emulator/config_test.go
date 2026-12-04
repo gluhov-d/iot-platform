@@ -19,6 +19,7 @@ func fullEnv() map[string]string {
 		"EMULATOR_ROUTERS":           "20",
 		"EMULATOR_POLL_INTERVAL":     "10s",
 		"EMULATOR_EXEC_DELAY":        "2s",
+		"EMULATOR_CALL_TIMEOUT":      "5s",
 		"EMULATOR_FAILURE_RATE":      "0.1",
 		"EMULATOR_SILENT_RATE":       "0.05",
 		"EMULATOR_ROUTER_PREFIX":     "emu-router-",
@@ -44,7 +45,7 @@ func TestLoadSettings_ParsesEnvironment(t *testing.T) {
 		t.Fatalf("loadSettings: %v", err)
 	}
 	if set.Routers != 20 || set.Prefix != "emu-router-" || set.PollInterval != 10*time.Second ||
-		set.ExecDelay != 2*time.Second || set.FailureRate != 0.1 || set.SilentRate != 0.05 {
+		set.ExecDelay != 2*time.Second || set.CallTimeout != 5*time.Second || set.FailureRate != 0.1 || set.SilentRate != 0.05 {
 		t.Errorf("параметры флота: %+v", set)
 	}
 	if set.StartJitter != set.PollInterval || set.Seed != 99 {

@@ -40,7 +40,7 @@ func stuckEnv(publish string) map[string]string {
 
 // silentFleet — роутеры флота, которые получают команды и молчат (доля молчания 1.0).
 func silentFleet(prefix string, routers int) emulator.Settings {
-	return emulator.Settings{
+	return emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers:      routers,
 		Prefix:       prefix,
 		PollInterval: 50 * time.Millisecond,

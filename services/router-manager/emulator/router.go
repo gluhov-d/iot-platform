@@ -74,7 +74,9 @@ func (r *router) pollOnce(ctx context.Context) bool {
 		r.log.Error("подпись опроса не сформирована", "err", err.Error())
 		return false
 	}
+	callCtx, cancel := context.WithTimeout(callCtx, r.set.CallTimeout)
 	resp, err := r.client.PollCommand(callCtx, &routerv1.PollCommandRequest{})
+	cancel()
 	r.m.pollDuration.Observe(time.Since(began).Seconds())
 	if ctx.Err() != nil {
 		return false
@@ -120,11 +122,13 @@ func (r *router) execute(ctx context.Context, cmd *routerv1.RouterCommand) {
 		r.log.Error("подпись ответа не сформирована", "command_id", cmd.GetCommandId(), "err", err.Error())
 		return
 	}
+	callCtx, cancel := context.WithTimeout(callCtx, r.set.CallTimeout)
 	_, err = r.client.ReportResult(callCtx, &routerv1.ReportResultRequest{
 		CommandId: cmd.GetCommandId(),
 		Outcome:   outcome,
 		Message:   msg,
 	})
+	cancel()
 	if ctx.Err() != nil {
 		return
 	}

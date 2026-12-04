@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -262,7 +263,7 @@ func TestFleet_FailureAndSilentRatesWithin5Percent(t *testing.T) {
 	client := startBufconn(t, s)
 	m := emulator.NewMetrics()
 
-	set := emulator.Settings{
+	set := emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers: 20, Prefix: "emu-router-", PollInterval: time.Hour, StartJitter: 0,
 		ExecDelay: 0, FailureRate: failureRate, SilentRate: silentRate, Seed: 42,
 	}
@@ -327,7 +328,7 @@ func TestRouter_PollsImmediatelyWhenMorePending(t *testing.T) {
 	s := newStub(kr, queuesFor("solo-", 1, 5))
 	client := startBufconn(t, s)
 	m := emulator.NewMetrics()
-	_, _ = runFleet(t, client, kr, emulator.Settings{
+	_, _ = runFleet(t, client, kr, emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers: 1, Prefix: "solo-", PollInterval: time.Hour, Seed: 1,
 	}, m)
 
@@ -343,7 +344,7 @@ func TestRouter_SilentRouterGetsCommandAndNeverReports(t *testing.T) {
 	s := newStub(kr, queuesFor("mute-", 1, 3))
 	client := startBufconn(t, s)
 	m := emulator.NewMetrics()
-	_, _ = runFleet(t, client, kr, emulator.Settings{
+	_, _ = runFleet(t, client, kr, emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers: 1, Prefix: "mute-", PollInterval: time.Hour, SilentRate: 1, Seed: 7,
 	}, m)
 
@@ -366,7 +367,7 @@ func TestRouter_SignsPollsWithFreshNonce(t *testing.T) {
 	s := newStub(kr, map[string][]*routerv1.RouterCommand{})
 	client := startBufconn(t, s)
 	m := emulator.NewMetrics()
-	_, _ = runFleet(t, client, kr, emulator.Settings{
+	_, _ = runFleet(t, client, kr, emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers: 1, Prefix: "idle-", PollInterval: time.Millisecond, Seed: 3,
 	}, m)
 
@@ -391,7 +392,7 @@ func TestRouter_ReportResultSignedWithOutcomeName(t *testing.T) {
 	s := newStub(kr, queuesFor("sig-", 1, 1))
 	client := startBufconn(t, s)
 	m := emulator.NewMetrics()
-	_, _ = runFleet(t, client, kr, emulator.Settings{
+	_, _ = runFleet(t, client, kr, emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers: 1, Prefix: "sig-", PollInterval: time.Hour, Seed: 5,
 	}, m)
 
@@ -422,7 +423,7 @@ func TestRouter_ExecDelayIsRespected(t *testing.T) {
 	s := newStub(kr, queuesFor("slow-", 1, 3))
 	client := startBufconn(t, s)
 	m := emulator.NewMetrics()
-	_, _ = runFleet(t, client, kr, emulator.Settings{
+	_, _ = runFleet(t, client, kr, emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers: 1, Prefix: "slow-", PollInterval: time.Hour, ExecDelay: delay, Seed: 9,
 	}, m)
 
@@ -448,7 +449,7 @@ func TestFleet_StopsOnContextCancel(t *testing.T) {
 	s := newStub(kr, map[string][]*routerv1.RouterCommand{})
 	client := startBufconn(t, s)
 	m := emulator.NewMetrics()
-	cancel, done := runFleet(t, client, kr, emulator.Settings{
+	cancel, done := runFleet(t, client, kr, emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers: 5, Prefix: "stop-", PollInterval: time.Millisecond, StartJitter: 10 * time.Millisecond, Seed: 11,
 	}, m)
 
@@ -471,7 +472,7 @@ func TestFleet_StopsOnContextCancel(t *testing.T) {
 func TestNewFleet_RejectsBadSettings(t *testing.T) {
 	kr := testKeyring(t)
 	client := startBufconn(t, newStub(kr, nil))
-	valid := emulator.Settings{Routers: 2, Prefix: "emu-router-", PollInterval: time.Second, FailureRate: 0.1, SilentRate: 0.05}
+	valid := emulator.Settings{CallTimeout: 5 * time.Second, Routers: 2, Prefix: "emu-router-", PollInterval: time.Second, FailureRate: 0.1, SilentRate: 0.05}
 
 	cases := []struct {
 		name   string
@@ -485,6 +486,7 @@ func TestNewFleet_RejectsBadSettings(t *testing.T) {
 		{"доля отказов > 1", func(s *emulator.Settings) { s.FailureRate = 1.5 }},
 		{"доля молчания < 0", func(s *emulator.Settings) { s.SilentRate = -0.1 }},
 		{"отказы + молчание > 1", func(s *emulator.Settings) { s.FailureRate, s.SilentRate = 0.7, 0.6 }},
+		{"срок вызова 0", func(s *emulator.Settings) { s.CallTimeout = 0 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -529,4 +531,44 @@ func TestSignMetadata_HeadersMatchContract(t *testing.T) {
 	if err := kr.Verify(call, meta, now); err != nil {
 		t.Fatalf("подпись из SignMetadata не проходит Verify: %v", err)
 	}
+}
+
+// hangStub — сервер, который принимает вызовы и не отвечает, пока клиент не отменит их.
+type hangStub struct {
+	routerv1.UnimplementedRouterAgentServiceServer
+	polls atomic.Int32
+}
+
+func (h *hangStub) PollCommand(ctx context.Context, _ *routerv1.PollCommandRequest) (*routerv1.PollCommandResponse, error) {
+	h.polls.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestRouter_CallTimeoutReleasesHungPoll: сервер молчит — каждый вызов прерывается по EMULATOR_CALL_TIMEOUT, роутер опрашивает
+// снова (Constitution IV: у каждого исходящего вызова есть тайм-аут). Без срока первый опрос висел бы до отмены флота.
+func TestRouter_CallTimeoutReleasesHungPoll(t *testing.T) {
+	kr := testKeyring(t)
+	h := &hangStub{}
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	routerv1.RegisterRouterAgentServiceServer(srv, h)
+	go func() { _ = srv.Serve(lis) }()
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(); srv.Stop() })
+
+	m := emulator.NewMetrics()
+	cancel, _ := runFleet(t, routerv1.NewRouterAgentServiceClient(conn), kr, emulator.Settings{
+		CallTimeout: 100 * time.Millisecond, Routers: 1, Prefix: "hang-", PollInterval: 20 * time.Millisecond, Seed: 1,
+	}, m)
+	defer cancel()
+
+	waitFor(t, 5*time.Second, "не меньше трёх опросов прерваны по сроку", func() bool {
+		return h.polls.Load() >= 3 && counterSum(t, m.Registry(), "router_emulator_polls_total", "result", "error") >= 3
+	})
 }

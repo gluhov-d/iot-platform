@@ -15,6 +15,9 @@ type Settings struct {
 	PollInterval time.Duration
 	// StartJitter — верхняя граница случайного сдвига старта каждого роутера: флот не бьёт пачкой.
 	StartJitter time.Duration
+	// CallTimeout — срок одного вызова PollCommand или ReportResult (EMULATOR_CALL_TIMEOUT): сервер молчит — вызов прерывается,
+	// роутер опрашивает снова (Constitution IV: у каждого исходящего вызова есть тайм-аут).
+	CallTimeout time.Duration
 	// ExecDelay — задержка исполнения команды перед ответом (EMULATOR_EXEC_DELAY).
 	ExecDelay time.Duration
 	// FailureRate — доля команд, на которые роутер отвечает FAILED; считается по всем командам.
@@ -34,6 +37,8 @@ func (s Settings) validate() error {
 		return errors.New("emulator: префикс идентификаторов роутеров пуст")
 	case s.PollInterval <= 0:
 		return errors.New("emulator: интервал опроса должен быть положительным")
+	case s.CallTimeout <= 0:
+		return errors.New("emulator: срок вызова должен быть положительным")
 	case s.StartJitter < 0:
 		return errors.New("emulator: сдвиг старта не может быть отрицательным")
 	case s.ExecDelay < 0:

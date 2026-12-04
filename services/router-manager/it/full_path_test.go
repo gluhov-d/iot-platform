@@ -54,7 +54,7 @@ func createReq(router string) *routerv1.CreateCommandRequest {
 
 // okFleet — один роутер эмулятора без отказов и молчания; опрос частый, исполнение короткое.
 func okFleet(prefix string) emulator.Settings {
-	return emulator.Settings{
+	return emulator.Settings{CallTimeout: 5 * time.Second,
 		Routers:      1,
 		Prefix:       prefix,
 		PollInterval: 50 * time.Millisecond,

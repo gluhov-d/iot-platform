@@ -233,7 +233,7 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 
 ## Phase 9: Приёмка и converge
 
-- [ ] T048 [Mac] После фазы 10, на стенде из чистой копии ветки PR: Checkpoint всех фаз: `make protos-check`, `make rm-test`, `make rm-coverage`, `make rm-it`,
+- [X] T048 [Mac] (выполнено 2026-12-03 на клоне 75b8965: protos-check BUILD SUCCESSFUL, rm-test/coverage/it, db-migrator:check, make check, make up с пустыми томами, rm-quick-check 7/7, obs-check «всё в порядке»; для сборки device-service в Nexus проекта скопирована avros 1.4.0) После фазы 10, на стенде из чистой копии ветки PR: Checkpoint всех фаз: `make protos-check`, `make rm-test`, `make rm-coverage`, `make rm-it`,
   `./gradlew :services:db-migrator:test`, `make check`, `make up` с пустыми томами, `make rm-quick-check`, `make obs-check` (SC-001…SC-005)
 - [ ] T049 `converge` до `Converged` после T048 (замечание ревью реализации 2026-12-03: статус и результат записываются, не «не выполнялся»);
   результат — раздел «Результат converge» ниже
@@ -309,7 +309,7 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 
 ## Результат converge
 
-Не выполнялся. Ревью реализации PR #9 (2026-12-03) снято в фазу 10 (T050–T066); статус — «не Converged, ждёт фазу 10 и T048–T049».
+Выполнен 2026-12-03 на коммите 75b8965 (аудит трёх блоков: FR-001…FR-026, SC-001…SC-005, Constitution I–VII, соглашения AGENTS.md; находки перепроверены вручную, две сняты при проверке, T073 снята при реализации). Дописана Phase 11 (T067–T077), все задачи выполнены: две находки HIGH (T067–T070), MEDIUM (T071–T075), два решения владельца (T076, T077). FR-027 (T043–T047) не выполнялся — «Дополнительно» в задании. Статус: **не Converged до T078** — повторный converge на чистой копии после пуша Phase 11.
 
 ## Dependencies & Execution Order
 
@@ -320,3 +320,38 @@ T001–T004 → T005 (ЧЕЛОВЕК) → T011 (генерация берёт pr
 
 MVP — P1–P6 (контракт, сервис, эмулятор, IT: User Story 1–4 без стенда), затем P7 (стенд, оповещение, панель). P8 — после
 приёмки основной части, по решению владельца.
+
+## Phase 11: Convergence
+
+Находки `converge` от 2026-12-03 (аудит кода против spec, plan, tasks и конституции; каждая находка перепроверена вручную по коду).
+Не выполнялось: FR-027 и T043–T047 (необязательная часть, «Дополнительно» в задании). Сняты после проверки: отсутствие `DELETE` на
+`router_commands` и `router_command_events` проверено на стенде с `ROUTER_MANAGER_DB_USER=rm-custom` (T066), `traceId` у `command_stuck`
+невозможен — проход не связан с запросом.
+
+- [X] T067 (2026-12-03: unit RED — три неканоничные записи принимались, GREEN после T068; IT `TestReplayWithNonCanonicalSigRejected` зелёный в полном прогоне) Тест до кода (RED на старом коде): `RM/internal/routerauth/verify_test.go` — `sig` с ненулевыми неиспользуемыми битами последнего символа
+  (та же подпись другой записью: для 32 байт в base64url без паддинга их 2, вариантов записи 4) отвергается `ErrFormat`; каноничная подпись эмулятора
+  проходит; IT `RM/it/auth_test.go` — повтор принятого запроса с другой записью `sig` → `UNAUTHENTICATED` (FR-018, SC-005) (contradicts)
+- [X] T068 Код: `RM/internal/routerauth/verify.go` — каноничная запись `sig` проверяется так же, как у `nonce` (перекодирование равно исходной строке)
+  (FR-018, SC-005) (contradicts)
+- [X] T069 Тест до кода (RED на старом коде): `RM/cmd/router-manager/main_test.go` — проход, который не возвращается, прерывается по сроку
+  `ROUTER_REQUEST_TIMEOUT`, следующий такт выполняется (Constitution IV: у каждого исходящего вызова есть тайм-аут) (missing)
+- [X] T070 Код: `RM/cmd/router-manager/main.go` (`every` передаёт проходу контекст со сроком) и такой же цикл в `RM/it/harness_instance_test.go`
+  (Constitution IV) (missing)
+- [X] T071 (2026-12-03: тест `TestRouter_CallTimeoutReleasesHungPoll`, `EMULATOR_CALL_TIMEOUT=5s`) [P] Срок вызова эмулятора: тест до кода `RM/emulator/emulator_test.go` (сервер молчит — `PollCommand` и `ReportResult` возвращаются по сроку),
+  затем `RM/emulator/router.go`, `settings.go`; переменная `EMULATOR_CALL_TIMEOUT` — `.env.example`, `INF/docker-compose.yaml`, README 24.4
+  (Constitution IV, FR-020) (missing)
+- [X] T072 (2026-12-03: `KEYCLOAK_JWK_REFRESH_INTERVAL=1h`, нулевой интервал — ошибка конструктора) [P] Интервал обновления JWKS из окружения: тест до кода `RM/internal/config/config_test.go`, затем `config.go`, `internal/adapter/in/grpc/auth/jwt.go`
+  (убрать `time.Hour`); переменная `KEYCLOAK_JWK_REFRESH_INTERVAL` — `.env.example`, `INF/docker-compose.yaml`, README 24.5 (Constitution IV, FR-017) (contradicts)
+- [X] T073 (СНЯТА при проверке: `raw` отвергает пустое значение раньше `boolean`, `TestLoad_EmptyVariableIsNamedInError` покрывает `ROUTER_NEG_CACHE_ENABLED`; код не менялся) [P] Пустой `ROUTER_NEG_CACHE_ENABLED` — ошибка запуска, не молчаливое `false`: тест до кода `RM/internal/config/config_test.go`,
+  затем `config.go` (`boolean` для обязательных переменных) (FR-012, plan: значение по умолчанию `true`) (contradicts)
+- [X] T074 (2026-12-03: `TestMorePendingFlag` сверяет порядок команд) [P] Тест выдачи по порядку создания: `RM/internal/adapter/out/postgres/repository_it_test.go` `TestMorePendingFlag` сверяет `command_id` выданных
+  команд с порядком создания, а не только `more_pending` (FR-006) (partial)
+- [X] T075 (2026-12-03: `TestCreateClearsNoneKeyAndBumpsGeneration`) [P] IT после `CreateCommand` ключ `router:cmd:none:v1:{routerId}` удалён и поколение роутера изменилось: `RM/it/negative_cache_test.go`
+  или новый тест рядом (FR-004) (partial)
+- [X] T076 (выполнено 2026-12-03: quick-check.sh: один общий срок `ROUTER_COMMAND_SENT_TIMEOUT` + 60 с от выдачи для FAILED и оповещения (решение владельца: ужесточить проверку); `bash -n` чист, прогон на стенде ждёт) **ЧЕЛОВЕК** (решение) Допуск `RM/scripts/quick-check.sh` шире SC-004: ожидание `FAILED` до `ROUTER_COMMAND_SENT_TIMEOUT` + 10 + 10 + 30 с, оповещения —
+  ещё 90 с после него (всего до ~200 с), SC-004 — не позже `ROUTER_COMMAND_SENT_TIMEOUT` + 60 с. Решить: ужесточить проверку до SC-004 или поправить SC-004
+  (документ меняется только с согласия владельца) (SC-004) (partial)
+- [X] T077 (выполнено 2026-12-03: условие добавлено в spec.md (Clarifications, FR-018), research.md R27, ADR-0023 (решение владельца: уточнить документы); код не менялся) **ЧЕЛОВЕК** (решение) Пауза `1,5 × ROUTER_AUTH_MODE_POLL` в коде (`replay_guard.go` `activate`) ставится только когда режим до записи отметки был
+  выключен; в spec.md (FR-018, Clarifications), research.md R27 и ADR-0023 написано без этого условия. Решить: уточнить документы («если режим не был
+  включён по отметке») или ставить паузу всегда (цена — задержка каждого вызова на сбое Redis) (FR-018) (contradicts)
+- [ ] T078 [Mac] Повторный `converge` на чистой копии ветки после пуша Phase 11: `make rm-test`, `make rm-it` (`-count=1`), `make rm-quick-check` со сроком SC-004, затем аудит; зелёный — `Converged`

@@ -132,11 +132,12 @@ func (s *stack) baseEnv() map[string]string {
 		"ROUTER_AUTH_REPLAY_TTL":     "120s",
 		"ROUTER_AUTH_MODE_POLL":      "200ms",
 
-		"KEYCLOAK_ISSUER_URI":       s.kcBase + "/realms/" + realmName,
-		"KEYCLOAK_JWK_SET_URI":      s.kcBase + "/realms/" + realmName + "/protocol/openid-connect/certs",
-		"KEYCLOAK_JWK_READ_TIMEOUT": "2s",
-		"JWT_CLOCK_SKEW":            "30s",
-		"ROUTER_MANAGER_AUDIENCE":   "router-manager",
+		"KEYCLOAK_ISSUER_URI":           s.kcBase + "/realms/" + realmName,
+		"KEYCLOAK_JWK_SET_URI":          s.kcBase + "/realms/" + realmName + "/protocol/openid-connect/certs",
+		"KEYCLOAK_JWK_REFRESH_INTERVAL": "1h",
+		"KEYCLOAK_JWK_READ_TIMEOUT":     "2s",
+		"JWT_CLOCK_SKEW":                "30s",
+		"ROUTER_MANAGER_AUDIENCE":       "router-manager",
 
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4319",
 		"OTEL_SERVICE_NAME":           "router-manager",
@@ -216,11 +217,12 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 		t.Fatalf("ключи: %v", err)
 	}
 	verifier, err := auth.NewVerifier(ctx, auth.Config{
-		Issuer:          cfg.Keycloak.IssuerURI,
-		JWKSURL:         cfg.Keycloak.JWKSURI,
-		Audience:        cfg.Keycloak.Audience,
-		ClockSkew:       cfg.Keycloak.ClockSkew,
-		JWKSReadTimeout: cfg.Keycloak.JWKReadTimeout,
+		Issuer:              cfg.Keycloak.IssuerURI,
+		JWKSURL:             cfg.Keycloak.JWKSURI,
+		Audience:            cfg.Keycloak.Audience,
+		ClockSkew:           cfg.Keycloak.ClockSkew,
+		JWKSReadTimeout:     cfg.Keycloak.JWKReadTimeout,
+		JWKSRefreshInterval: cfg.Keycloak.JWKRefreshInterval,
 	}, logger)
 	if err != nil {
 		t.Fatalf("ключи проверки токенов: %v", err)
@@ -286,16 +288,16 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 	publisher := service.NewEventPublisher(events, eventLog, logger, cfg.Events.PublishBatch)
 	snapshot := service.NewSnapshot(repo, events, metrics, logger)
 	inst.loops.Add(4)
-	go every(loopCtx, &inst.loops, cfg.Stuck.ScanInterval, "зависшие", logger, func(c context.Context) error {
+	go every(loopCtx, &inst.loops, cfg.Stuck.ScanInterval, cfg.RequestTimeout, "зависшие", logger, func(c context.Context) error {
 		_, err := stuck.Tick(c)
 		return err
 	})
-	go every(loopCtx, &inst.loops, cfg.Events.PublishInterval, "события", logger, func(c context.Context) error {
+	go every(loopCtx, &inst.loops, cfg.Events.PublishInterval, cfg.RequestTimeout, "события", logger, func(c context.Context) error {
 		_, err := publisher.Tick(c)
 		return err
 	})
-	go every(loopCtx, &inst.loops, cfg.Observability.StatusSnapshotInterval, "снимок", logger, snapshot.Tick)
-	go every(loopCtx, &inst.loops, cfg.Auth.ModePoll, "режим", logger, func(c context.Context) error {
+	go every(loopCtx, &inst.loops, cfg.Observability.StatusSnapshotInterval, cfg.RequestTimeout, "снимок", logger, snapshot.Tick)
+	go every(loopCtx, &inst.loops, cfg.Auth.ModePoll, cfg.RequestTimeout, "режим", logger, func(c context.Context) error {
 		guard.RefreshMode(c)
 		return nil
 	})
@@ -305,8 +307,8 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 	return inst
 }
 
-// every вызывает tick каждые interval до отмены ctx (как в main.go).
-func every(ctx context.Context, wg *sync.WaitGroup, interval time.Duration, name string, logger *slog.Logger, tick func(context.Context) error) {
+// every вызывает tick каждые interval до отмены ctx; у каждого прохода срок timeout (как в main.go).
+func every(ctx context.Context, wg *sync.WaitGroup, interval, timeout time.Duration, name string, logger *slog.Logger, tick func(context.Context) error) {
 	defer wg.Done()
 	tk := time.NewTicker(interval)
 	defer tk.Stop()
@@ -315,7 +317,10 @@ func every(ctx context.Context, wg *sync.WaitGroup, interval time.Duration, name
 		case <-ctx.Done():
 			return
 		case <-tk.C:
-			if err := tick(ctx); err != nil && ctx.Err() == nil {
+			tickCtx, cancel := context.WithTimeout(ctx, timeout)
+			err := tick(tickCtx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
 				logger.WarnContext(ctx, "проход завершился с ошибкой", "loop", name, "reason", err.Error())
 			}
 		}
