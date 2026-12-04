@@ -25,6 +25,7 @@ const (
 	CacheOpGeneration = "generation"
 	CacheOpSet        = "set"
 	CacheOpBump       = "bump"
+	CacheOpWake       = "wake" // сигнал потокам WatchCommands (Redis Pub/Sub), ADR-0028
 )
 
 // Metrics — события домена для метрик. Реализация — client_golang в adapter/out (observability).

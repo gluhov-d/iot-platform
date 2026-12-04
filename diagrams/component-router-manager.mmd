@@ -1,7 +1,7 @@
 %% Компоненты router-manager и его окружение (управление роутерами)
 flowchart LR
     admin(["Администратор / API-оркестратор<br/>сервисный токен Keycloak<br/>(client credentials)"])
-    router(["Роутер / router-emulator<br/>ключ K_r = HMAC(K_master, router_id)<br/>опрос с интервалом, результат"])
+    router(["Роутер / router-emulator<br/>ключ K_r = HMAC(K_master, router_id)<br/>опрос с интервалом или поток WatchCommands, результат"])
 
     subgraph build["Сборка: контракт protos"]
         direction TB
@@ -14,22 +14,24 @@ flowchart LR
     subgraph svc["router-manager (Go, 2 экземпляра, без состояния)"]
         direction TB
         subgraph grpcin["adapter/in/grpc"]
-            icpt["Перехватчики: recovery → срок<br/>min(срок клиента, ROUTER_REQUEST_TIMEOUT) →<br/>проверка вызывающего"]
+            icpt["Перехватчики: recovery → срок<br/>min(срок клиента, ROUTER_REQUEST_TIMEOUT) →<br/>проверка вызывающего;<br/>потоковые: recovery → проверка подписи при открытии потока"]
             jwt["auth/jwt: keyfunc + jwt/v5<br/>RS256, iss, exp, aud = router-manager,<br/>client_id без sid, роли commands.*<br/>строгий старт: без JWKS не стартует"]
             hmac["auth/router: x-router-id, -ts, -nonce, -key-id, -sig<br/>подпись метода, роутера, времени и тела;<br/>K_r из мастер-ключа, окно ±60 с, hmac.Equal;<br/>одноразовость: SET NX router:sig:v1 (120 с),<br/>при сбое Redis — router_auth_replay в PostgreSQL,<br/>режим общий для экземпляров: router_auth_replay_mode,<br/>фоновое чтение раз в ROUTER_AUTH_MODE_POLL"]
             adminsrv["RouterAdminService<br/>CreateCommand · GetCommand"]
-            agentsrv["RouterAgentService<br/>PollCommand · ReportResult"]
+            agentsrv["RouterAgentService<br/>PollCommand · WatchCommands (поток, ADR-0028) · ReportResult<br/>предел ROUTER_WATCH_MAX_STREAMS, срок жизни потока<br/>ROUTER_WATCH_MAX_DURATION (затем OK)"]
             health["grpc.health.v1 · reflection (стенд)"]
         end
         subgraph domain["internal/domain"]
             model["model: Command, переходы статусов<br/>NEW → SENT → SUCCESS / FAILED, проверки полей"]
             service["service: CommandService<br/>опрос: кэш → выдача → «нет команды» с поколением;<br/>создание: фиксация → поколение; ответ: итог не меняется"]
+            watch["service: Watch (потоковая выдача)<br/>подписка на сигналы роутера → IssueNext, пока есть команды;<br/>ждёт сигнал Pub/Sub или резерв ROUTER_WATCH_FALLBACK_INTERVAL;<br/>Create после фиксации публикует сигнал (ошибка ответ не меняет)"]
             stuck["service: StuckScanner<br/>каждые ROUTER_STUCK_SCAN_INTERVAL: SENT старше<br/>ROUTER_COMMAND_SENT_TIMEOUT → FAILED (TIMEOUT)<br/>и событие COMMAND_STUCK в outbox — одной транзакцией"]
             publisher["service: EventPublisher<br/>каждые ROUTER_EVENT_PUBLISH_INTERVAL: неотправленные события<br/>(SKIP LOCKED) → лог command_stuck (вне LOG_LEVEL, ошибка записи — откат) → published_at"]
-            ports["port: CommandRepository, EventOutbox, NegativeCache,<br/>Metrics, Clock"]
+            ports["port: CommandRepository, EventOutbox, NegativeCache,<br/>WakeNotifier, Wakeups, Metrics, Clock"]
         end
         subgraph out["adapter/out"]
             repo["postgres: pgx + otelpgx<br/>UPDATE … (SELECT … FOR UPDATE SKIP LOCKED) RETURNING;<br/>router_command_events (outbox), router_auth_replay, router_auth_replay_mode;<br/>ошибки записи: COMMAND_NOT_CREATED / RESULT_UNKNOWN<br/>роль ROUTER_MANAGER_DB_USER, база iot_commands"]
+            wake["redis: Wake — Pub/Sub router:cmd:wake:v1<br/>сообщение = router_id, одна подписка на экземпляр,<br/>рассылка потокам по router_id, переподписка клиентом"]
             cache["redis: FailoverClient (Sentinel) + redisotel<br/>ContextTimeoutEnabled, тайм-ауты 100 мс<br/>router:cmd:none:v1 / gen:v1 · Lua;<br/>router:sig:v1 — SET NX принятых подписей"]
         end
         obs["observability: slog JSON (traceId, spanId, event),<br/>OTLP-трассы, client_golang /metrics<br/>без router_id и command_id в метках"]
@@ -50,12 +52,16 @@ flowchart LR
     agentsrv --> service
     service --> model
     service --> ports
+    agentsrv --> watch
+    watch --> ports
     stuck --> ports
     publisher --> ports
     ports -. "реализации" .-> repo
     ports -. "реализации" .-> cache
+    ports -. "реализации" .-> wake
     repo -- "SQL, срок вызова в context" --> pg
     cache -- "GET / Lua, срок вызова в context" --> redis
+    wake -- "PUBLISH после фиксации команды / SUBSCRIBE" --> redis
     jwt -. "ключи JWKS" .-> kc
     gen -. "сгенерированные типы и интерфейсы" .-> grpcin
     obs -. "метрики, логи, трассы" .-> alloy

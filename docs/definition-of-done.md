@@ -432,7 +432,7 @@ MinIO, оба сборщика), логи процессора в Loki, соде
 - Сборка: проект `protos` (публикация в Nexus задачей `protos-publish`), строка `COPY protos/build.gradle.kts` в Dockerfile всех
   подпроектов Gradle.
 - Compose и Makefile: сервисы `router-manager` (два экземпляра), `router-emulator` (профиль `emulator`), цели `protos-*`, `rm-*`.
-- Redis платформы: ключи `router:cmd:none:v1:{routerId}` и `router:cmd:gen:v1:{routerId}`, `router:sig:v1:{routerId}:{sig}`.
+- Redis платформы: ключи `router:cmd:none:v1:{routerId}` и `router:cmd:gen:v1:{routerId}`, `router:sig:v1:{routerId}:{sig}`; канал Pub/Sub `router:cmd:wake:v1` (сообщение — `router_id`, потоковая выдача, ADR-0028).
 - Наблюдаемость: Alloy собирает метрики и логи `router-manager` и `router-emulator`; провижининг оповещений Grafana
   (`RouterManagerCommandStuck`) и панель router-manager.
 - Плановый Command Service на схемах заменён router-manager; связи Camunda и Device Gateway с командами убраны (ADR-0020).
@@ -446,7 +446,14 @@ MinIO, оба сборщика), логи процессора в Loki, соде
   ADR-0023, R27); строка `command_stuck` пишется вне `LOG_LEVEL`, ошибка записи откатывает публикацию (ADR-0025);
   имя роли в миграциях — плейсхолдер Flyway из `ROUTER_MANAGER_DB_USER` (ADR-0026, R26); `.gitignore` не скрывает
   `internal/adapter/out` (приёмка — на чистой копии ветки).
-- Проверки: `make rm-test`, `make rm-coverage`, `make rm-it`, `make rm-quick-check` — порядок и требования в разделе 24 README.
+- Решения сессии 2026-12-04 (spec.md, FR-027, необязательная часть шестого модуля): потоковая выдача `WatchCommands` рядом с
+  опросом — protos 1.1.0 (совместимое добавление), сигнал Redis Pub/Sub и резервная проверка `ROUTER_WATCH_FALLBACK_INTERVAL`,
+  пределы `ROUTER_WATCH_MAX_STREAMS`/`ROUTER_WATCH_MAX_DURATION` (ADR-0028, R28); `ROUTER_PPROF_ENABLED` (pprof только по
+  включению); пул объектов на подписи (`sync.Pool`); эмулятор `EMULATOR_MODE=poll|watch`, нагрузочная проверка `make rm-load`.
+  В `.env` стенда добавляются `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_*`, `EMULATOR_MODE` (значения — в `.env.example`).
+- Проверки: `make rm-test`, `make rm-coverage`, `make rm-it`, `make rm-quick-check` — порядок и требования в разделе 24 README;
+  потоковая выдача и нагрузочный прогон — разделы 24.11 и 24.12, результаты прогона — `docs/load/router-manager-load.md`
+  (числа стенда вносятся только после реального прогона).
 - Снимки стенда (раздел 24.10 README): панель router-manager при работающем эмуляторе —
   `docs/screenshots/grafana-router-manager.png`; трасса опроса в Tempo — `docs/screenshots/tempo-trace-router-poll.png`;
   сработавшее оповещение `RouterManagerCommandStuck` — `docs/screenshots/grafana-alert-router-manager-command-stuck.png`.

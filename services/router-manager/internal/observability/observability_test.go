@@ -20,6 +20,7 @@ import (
 // Метрики реализуют интерфейсы домена и проверки подписи (компиляция проверяет соответствие).
 var (
 	_ port.Metrics       = (*Metrics)(nil)
+	_ port.WatchMetrics  = (*Metrics)(nil)
 	_ auth.ReplayMetrics = (*Metrics)(nil)
 )
 
@@ -36,6 +37,8 @@ var fr022Metrics = []string{
 	"router_manager_replay_checks_total",
 	"router_manager_events_pending",
 	"router_manager_auth_failures_total",
+	"router_manager_watch_streams",
+	"router_manager_watch_deliveries_total",
 	"grpc_server_handled_total",
 	"grpc_server_handling_seconds",
 }
@@ -223,4 +226,94 @@ func decodeLine(t *testing.T, s string) map[string]any {
 		t.Fatalf("строка не JSON: %v: %q", err, s)
 	}
 	return rec
+}
+
+// metricValues — значения серий метрики по значению одной метки (для метрик без меток — ключ "").
+func metricValues(t *testing.T, m *Metrics, name, label string) map[string]float64 {
+	t.Helper()
+	mfs, err := m.Registry().Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	out := map[string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, metric := range mf.GetMetric() {
+			key := ""
+			for _, lp := range metric.GetLabel() {
+				if lp.GetName() == label {
+					key = lp.GetValue()
+				}
+			}
+			if g := metric.GetGauge(); g != nil {
+				out[key] = g.GetValue()
+			} else {
+				out[key] = metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return out
+}
+
+// FR-027: серии заведены заранее — метрика видна и до первого потока.
+func TestMetricsWatchSeriesExistFromStart(t *testing.T) {
+	m := NewMetrics()
+	got := metricValues(t, m, "router_manager_watch_deliveries_total", "trigger")
+	for _, trig := range []port.WatchTrigger{port.TriggerInitial, port.TriggerNotify, port.TriggerFallback} {
+		if v, ok := got[string(trig)]; !ok || v != 0 {
+			t.Errorf("watch_deliveries{trigger=%s} = %v (есть: %v), want 0", trig, v, ok)
+		}
+	}
+	if v, ok := metricValues(t, m, "router_manager_watch_streams", "")[""]; !ok || v != 0 {
+		t.Errorf("watch_streams = %v (есть: %v), want 0", v, ok)
+	}
+}
+
+func TestMetricsWatchDeliveriesByTrigger(t *testing.T) {
+	m := NewMetrics()
+	m.WatchDelivery(port.TriggerInitial)
+	m.WatchDelivery(port.TriggerNotify)
+	m.WatchDelivery(port.TriggerNotify)
+	m.WatchDelivery(port.TriggerFallback)
+
+	got := metricValues(t, m, "router_manager_watch_deliveries_total", "trigger")
+	if got["initial"] != 1 || got["notify"] != 2 || got["fallback"] != 1 {
+		t.Fatalf("watch_deliveries = %v, want initial=1 notify=2 fallback=1", got)
+	}
+}
+
+func TestMetricsWatchStreamsGaugeFollowsOpenAndClose(t *testing.T) {
+	m := NewMetrics()
+	m.WatchStreamOpened()
+	m.WatchStreamOpened()
+	m.WatchStreamOpened()
+	m.WatchStreamClosed()
+
+	if v := metricValues(t, m, "router_manager_watch_streams", "")[""]; v != 2 {
+		t.Fatalf("watch_streams = %v, want 2", v)
+	}
+}
+
+// Метод потока заведён заранее вместе с остальными методами сервиса.
+func TestMetricsWatchCommandsMethodSeriesExist(t *testing.T) {
+	m := NewMetrics()
+	mfs, err := m.Registry().Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != "grpc_server_handled_total" {
+			continue
+		}
+		for _, metric := range mf.GetMetric() {
+			for _, lp := range metric.GetLabel() {
+				if lp.GetName() == "grpc_method" && lp.GetValue() == "WatchCommands" {
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("в grpc_server_handled_total нет серии WatchCommands")
 }

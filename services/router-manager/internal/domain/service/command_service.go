@@ -30,6 +30,7 @@ type CommandService struct {
 	ids     port.IDGenerator
 	logger  *slog.Logger
 	opts    Options
+	watch   *WatchDeps // nil — потоковая выдача не включена (WithWatch)
 }
 
 // NewCommandService собирает сервис из портов. cache может быть nil, если NegCacheEnabled = false.
@@ -117,6 +118,13 @@ func (s *CommandService) Create(ctx context.Context, in model.NewCommand) (model
 	if s.opts.NegCacheEnabled {
 		if err := s.cache.BumpGeneration(ctx, in.RouterID, s.opts.GenTTL); err != nil {
 			s.cacheError(ctx, port.CacheOpBump, err)
+		}
+	}
+	// Сигнал потокам WatchCommands — после фиксации и сброса поколения, тоже и на повторе. Ошибка ответ не меняет:
+	// команда в базе, поток проверит её по резервному таймеру (ADR-0028).
+	if s.watch != nil && s.watch.Notifier != nil {
+		if err := s.watch.Notifier.Notify(ctx, in.RouterID); err != nil {
+			s.cacheError(ctx, port.CacheOpWake, err)
 		}
 	}
 	if created {

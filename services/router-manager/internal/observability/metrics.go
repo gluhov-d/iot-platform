@@ -33,10 +33,14 @@ type Metrics struct {
 	authFailures *prometheus.CounterVec
 	grpcHandled  *prometheus.CounterVec
 	grpcSeconds  *prometheus.HistogramVec
+
+	watchStreams    prometheus.Gauge
+	watchDeliveries *prometheus.CounterVec
 }
 
 var (
 	_ port.Metrics       = (*Metrics)(nil)
+	_ port.WatchMetrics  = (*Metrics)(nil)
 	_ auth.ReplayMetrics = (*Metrics)(nil)
 )
 
@@ -51,6 +55,7 @@ var grpcMethods = [][2]string{
 	{"iotplatform.router.v1.RouterAdminService", "CreateCommand"},
 	{"iotplatform.router.v1.RouterAdminService", "GetCommand"},
 	{"iotplatform.router.v1.RouterAgentService", "PollCommand"},
+	{"iotplatform.router.v1.RouterAgentService", "WatchCommands"},
 	{"iotplatform.router.v1.RouterAgentService", "ReportResult"},
 }
 
@@ -98,10 +103,17 @@ func NewMetrics() *Metrics {
 		grpcSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name: "grpc_server_handling_seconds", Help: "Время обработки вызова gRPC сервером.",
 		}, []string{"grpc_service", "grpc_method"}),
+		watchStreams: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "router_manager_watch_streams", Help: "Открытые потоки WatchCommands этого экземпляра.",
+		}),
+		watchDeliveries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "router_manager_watch_deliveries_total", Help: "Команды, выданные потокам WatchCommands, по причине проверки базы (initial, notify, fallback).",
+		}, []string{"trigger"}),
 	}
 	reg.MustRegister(
 		m.polls, m.created, m.dispatch, m.completion, m.stuck, m.cacheErrors, m.late,
 		m.commands, m.eventsPend, m.replay, m.authFailures, m.grpcHandled, m.grpcSeconds,
+		m.watchStreams, m.watchDeliveries,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 
@@ -117,7 +129,7 @@ func NewMetrics() *Metrics {
 	for _, o := range []model.Outcome{model.OutcomeSuccess, model.OutcomeFailed} {
 		m.completion.WithLabelValues(string(o))
 	}
-	for _, op := range []string{port.CacheOpGet, port.CacheOpGeneration, port.CacheOpSet, port.CacheOpBump} {
+	for _, op := range []string{port.CacheOpGet, port.CacheOpGeneration, port.CacheOpSet, port.CacheOpBump, port.CacheOpWake} {
 		m.cacheErrors.WithLabelValues(op)
 	}
 	for _, st := range allStatuses {
@@ -130,6 +142,9 @@ func NewMetrics() *Metrics {
 	}
 	for _, reason := range []string{reasonUnauthenticated, reasonPermissionDenied} {
 		m.authFailures.WithLabelValues(reason)
+	}
+	for _, trig := range []port.WatchTrigger{port.TriggerInitial, port.TriggerNotify, port.TriggerFallback} {
+		m.watchDeliveries.WithLabelValues(string(trig))
 	}
 	for _, mt := range grpcMethods {
 		m.grpcHandled.WithLabelValues(mt[0], mt[1], "OK")
@@ -222,3 +237,14 @@ func splitMethod(full string) (string, string) {
 	}
 	return trimmed[:i], trimmed[i+1:]
 }
+
+// WatchDelivery — router_manager_watch_deliveries_total{trigger}.
+func (m *Metrics) WatchDelivery(trigger port.WatchTrigger) {
+	m.watchDeliveries.WithLabelValues(string(trigger)).Inc()
+}
+
+// WatchStreamOpened — router_manager_watch_streams: поток открыт (rgrpc.WatchTelemetry).
+func (m *Metrics) WatchStreamOpened() { m.watchStreams.Inc() }
+
+// WatchStreamClosed — router_manager_watch_streams: поток закрыт.
+func (m *Metrics) WatchStreamClosed() { m.watchStreams.Dec() }

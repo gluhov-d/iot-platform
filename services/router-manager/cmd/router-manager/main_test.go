@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -214,4 +215,30 @@ func TestEveryBoundsTickByTimeout(t *testing.T) {
 	}
 	cancel()
 	wg.Wait()
+}
+
+// FR-027: /debug/pprof/ есть на порту метрик только при ROUTER_PPROF_ENABLED=true; /metrics и проверки живости — всегда.
+func TestOpsMuxPprofOnlyWhenEnabled(t *testing.T) {
+	cases := []struct {
+		name    string
+		enabled bool
+		want    int
+	}{{"выключен", false, 404}, {"включён", true, 200}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := newOpsMux(http.NotFoundHandler(), func() bool { return true }, func(context.Context) error { return nil }, time.Second, tc.enabled)
+			for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline"} {
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+				if rec.Code != tc.want {
+					t.Errorf("GET %s = %d, ожидалось %d", path, rec.Code, tc.want)
+				}
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest("GET", "/health/live", nil))
+			if rec.Code != 200 {
+				t.Errorf("/health/live = %d, ожидалось 200", rec.Code)
+			}
+		})
+	}
 }

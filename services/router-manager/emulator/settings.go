@@ -5,8 +5,18 @@ import (
 	"time"
 )
 
+// Способ получения команд роутером (EMULATOR_MODE, FR-027, ADR-0028).
+const (
+	// ModePoll — опрос PollCommand раз в PollInterval.
+	ModePoll = "poll"
+	// ModeWatch — серверный поток WatchCommands; поток отклонён или оборван — роутер возвращается к опросу и снова пробует поток.
+	ModeWatch = "watch"
+)
+
 // Settings — параметры флота (FR-020). Значения приходят из окружения программы cmd/router-emulator.
 type Settings struct {
+	// Mode — ModePoll или ModeWatch; пустое значение — ModePoll (так собраны тесты и вызовы без режима).
+	Mode string
 	// Routers — число роутеров флота; имена — Prefix + номер с 1.
 	Routers int
 	// Prefix — префикс идентификаторов роутеров (EMULATOR_ROUTER_PREFIX).
@@ -33,6 +43,8 @@ func (s Settings) validate() error {
 	switch {
 	case s.Routers <= 0:
 		return errors.New("emulator: число роутеров должно быть больше нуля")
+	case s.Mode != "" && s.Mode != ModePoll && s.Mode != ModeWatch:
+		return errors.New("emulator: режим должен быть poll или watch")
 	case s.Prefix == "":
 		return errors.New("emulator: префикс идентификаторов роутеров пуст")
 	case s.PollInterval <= 0:

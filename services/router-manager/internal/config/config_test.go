@@ -34,6 +34,10 @@ func validEnv() map[string]string {
 		"REDIS_SENTINEL_MASTER":           "platform-redis",
 		"REDIS_PASSWORD":                  testRedisPassword,
 		"ROUTER_NEG_CACHE_ENABLED":        "true",
+		"ROUTER_PPROF_ENABLED":            "false",
+		"ROUTER_WATCH_FALLBACK_INTERVAL":  "5s",
+		"ROUTER_WATCH_MAX_DURATION":       "10m",
+		"ROUTER_WATCH_MAX_STREAMS":        "10000",
 		"ROUTER_NEG_CACHE_TTL":            "15s",
 		"ROUTER_GEN_TTL":                  "1h",
 		"ROUTER_REQUEST_TIMEOUT":          "2s",
@@ -337,6 +341,13 @@ func TestLoad_InvalidScalarValuesAreRejected(t *testing.T) {
 		{"ROUTER_DB_MAX_CONNS", "abc"},
 		{"ROUTER_MANAGER_GRPC_PORT", "70000"},
 		{"ROUTER_NEG_CACHE_ENABLED", "yes"},
+		{"ROUTER_PPROF_ENABLED", "yes"},
+		{"ROUTER_WATCH_FALLBACK_INTERVAL", "0s"},
+		{"ROUTER_WATCH_FALLBACK_INTERVAL", "often"},
+		{"ROUTER_WATCH_MAX_DURATION", "-1m"},
+		{"ROUTER_WATCH_MAX_DURATION", "long"},
+		{"ROUTER_WATCH_MAX_STREAMS", "0"},
+		{"ROUTER_WATCH_MAX_STREAMS", "many"},
 		{"ROUTER_MAX_CONCURRENT_STREAMS", "0"},
 		{"ROUTER_MANAGER_DB_URL", "jdbc:postgresql://postgres:5432/iot_commands"},
 		{"KEYCLOAK_JWK_REFRESH_INTERVAL", "0s"},
@@ -383,6 +394,83 @@ func TestLoad_ModePollTimesOnePointFiveMustBeBelowHalfRequestTimeout(t *testing.
 			}
 			if err != nil {
 				t.Fatalf("интервал %s при сроке %s: неожиданный отказ: %v", tt.poll, tt.timeout, err)
+			}
+		})
+	}
+}
+
+// FR-027: pprof включается переменной ROUTER_PPROF_ENABLED, по умолчанию стенда выключен.
+func TestLoad_PprofFlag(t *testing.T) {
+	cfg, err := loadWith(t, validEnv())
+	if err != nil {
+		t.Fatalf("Load() ошибка: %v", err)
+	}
+	if cfg.PprofEnabled {
+		t.Error("PprofEnabled = true при ROUTER_PPROF_ENABLED=false")
+	}
+	env := validEnv()
+	env["ROUTER_PPROF_ENABLED"] = "true"
+	cfg, err = loadWith(t, env)
+	if err != nil {
+		t.Fatalf("Load() ошибка: %v", err)
+	}
+	if !cfg.PprofEnabled {
+		t.Error("PprofEnabled = false при ROUTER_PPROF_ENABLED=true")
+	}
+}
+
+// FR-027: переменные потоковой выдачи (ADR-0028) читаются без значений по умолчанию.
+func TestLoad_WatchSettings(t *testing.T) {
+	cfg, err := loadWith(t, validEnv())
+	if err != nil {
+		t.Fatalf("Load() ошибка: %v", err)
+	}
+	w := cfg.Watch
+	if w.FallbackInterval != 5*time.Second || w.MaxDuration != 10*time.Minute || w.MaxStreams != 10000 {
+		t.Fatalf("Watch = %+v, want 5s / 10m / 10000", w)
+	}
+}
+
+func TestLoad_WatchVariablesAreRequired(t *testing.T) {
+	for _, name := range []string{"ROUTER_WATCH_FALLBACK_INTERVAL", "ROUTER_WATCH_MAX_DURATION", "ROUTER_WATCH_MAX_STREAMS"} {
+		t.Run(name, func(t *testing.T) {
+			env := validEnv()
+			delete(env, name)
+			_, err := loadWith(t, env)
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("без %s: err = %v, want отказ с именем переменной", name, err)
+			}
+		})
+	}
+}
+
+// Резервная проверка чаще срока жизни потока: иначе за время потока она не успела бы сработать ни разу.
+func TestLoad_WatchFallbackMustBeShorterThanMaxDuration(t *testing.T) {
+	tests := []struct {
+		name, fallback, maxDuration string
+		wantErr                     bool
+	}{
+		{"5 с при 10 мин — допустимо", "5s", "10m", false},
+		{"равны — отказ", "10m", "10m", true},
+		{"резерв дольше потока — отказ", "11m", "10m", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := loadWith(t, withEnv(map[string]string{
+				"ROUTER_WATCH_FALLBACK_INTERVAL": tt.fallback,
+				"ROUTER_WATCH_MAX_DURATION":      tt.maxDuration,
+			}))
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("неожиданный отказ: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("ожидался отказ при старте")
+			}
+			if !strings.Contains(err.Error(), "ROUTER_WATCH_FALLBACK_INTERVAL") || !strings.Contains(err.Error(), "ROUTER_WATCH_MAX_DURATION") {
+				t.Fatalf("текст ошибки должен называть обе переменные: %v", err)
 			}
 		})
 	}

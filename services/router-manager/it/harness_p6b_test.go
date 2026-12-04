@@ -29,6 +29,7 @@ import (
 const (
 	methodPoll   = "/iotplatform.router.v1.RouterAgentService/PollCommand"
 	methodReport = "/iotplatform.router.v1.RouterAgentService/ReportResult"
+	methodWatch  = "/iotplatform.router.v1.RouterAgentService/WatchCommands"
 )
 
 // waitFor ждёт выполнения условия (опрос раз в 100 мс) или фатально завершает тест по сроку.
@@ -100,6 +101,40 @@ func (p *agentPool) PollCommand(ctx context.Context, in *routerv1.PollCommandReq
 	})
 	if err == nil && resp.GetCommand() != nil && p.rec != nil {
 		p.rec.add(resp.GetCommand().GetCommandId())
+	}
+	return resp, err
+}
+
+// WatchCommands — поток команд: открывается на очередном живом экземпляре (по кругу); повтор при Unavailable невозможен —
+// ошибка открытия потока приходит при первом Recv. Каждая полученная команда попадает в журнал выдачи.
+func (p *agentPool) WatchCommands(ctx context.Context, in *routerv1.WatchCommandsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[routerv1.WatchCommandsResponse], error) {
+	p.mu.Lock()
+	n := len(p.conns)
+	if n == 0 {
+		p.mu.Unlock()
+		return nil, status.Error(codes.Unavailable, "нет живых экземпляров")
+	}
+	c := p.conns[p.next%n]
+	p.next++
+	p.served[c.addr]++
+	p.mu.Unlock()
+	st, err := c.cli.WatchCommands(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &recordingStream{ServerStreamingClient: st, rec: p.rec}, nil
+}
+
+// recordingStream записывает в журнал выдачи каждую команду, пришедшую в поток.
+type recordingStream struct {
+	grpc.ServerStreamingClient[routerv1.WatchCommandsResponse]
+	rec *recorder
+}
+
+func (s *recordingStream) Recv() (*routerv1.WatchCommandsResponse, error) {
+	resp, err := s.ServerStreamingClient.Recv()
+	if err == nil && resp.GetCommand() != nil && s.rec != nil {
+		s.rec.add(resp.GetCommand().GetCommandId())
 	}
 	return resp, err
 }

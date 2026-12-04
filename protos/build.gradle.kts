@@ -17,7 +17,7 @@ plugins {
 // Версия контракта: несовместимое изменение (по buf breaking WIRE_JSON) - новая старшая версия.
 // Выпущенную версию maven-releases перезаписать не даст.
 group = "com.github.gluhov.iotplatform"
-version = "1.0.0"
+version = "1.1.0"
 description = "Protobuf-контракты IoT Platform: proto/** и конфигурация buf"
 
 // Имя jar совпадает с artifactId публикации

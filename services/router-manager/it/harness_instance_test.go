@@ -118,6 +118,10 @@ func (s *stack) baseEnv() map[string]string {
 		"ROUTER_REDIS_TIMEOUT":  "100ms",
 
 		"ROUTER_NEG_CACHE_ENABLED":        "true",
+		"ROUTER_PPROF_ENABLED":            "false",
+		"ROUTER_WATCH_FALLBACK_INTERVAL":  "5s",
+		"ROUTER_WATCH_MAX_DURATION":       "10m",
+		"ROUTER_WATCH_MAX_STREAMS":        "10000",
 		"ROUTER_NEG_CACHE_TTL":            "15s",
 		"ROUTER_GEN_TTL":                  "1h",
 		"ROUTER_STUCK_SCAN_INTERVAL":      "10s",
@@ -247,6 +251,14 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 		NegCacheTTL:     cfg.NegCache.TTL,
 		GenTTL:          cfg.NegCache.GenTTL,
 	})
+	// Потоковая выдача — как в main.go: одна подписка Redis на экземпляр, сигнал из Create.
+	wake := redisad.NewWake(rdb, logger)
+	cmds.WithWatch(service.WatchDeps{
+		Wakeups:          wake,
+		Notifier:         wake,
+		Metrics:          metrics,
+		FallbackInterval: cfg.Watch.FallbackInterval,
+	})
 	modes := pgad.NewModeStore(pool)
 	guard := auth.NewReplayGuard(auth.ReplayConfig{TTL: cfg.Auth.ReplayTTL, ModePoll: cfg.Auth.ModePoll},
 		redisad.NewReplay(rdb), pgad.NewReplayStore(pool), modes, clock, metrics, logger)
@@ -259,6 +271,11 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 		Admin:                cmds,
 		Agent:                cmds,
 		Auth:                 []grpc.UnaryServerInterceptor{verifier.UnaryInterceptor(), auth.NewRouterInterceptor(kr, guard, clock, logger)},
+		AuthStream:           []grpc.StreamServerInterceptor{auth.NewRouterStreamInterceptor(kr, guard, clock, logger, cfg.RequestTimeout)},
+		Watch:                cmds,
+		WatchTelemetry:       metrics,
+		WatchMaxStreams:      cfg.Watch.MaxStreams,
+		WatchMaxDuration:     cfg.Watch.MaxDuration,
 		Telemetry:            metrics,
 		RequestTimeout:       cfg.RequestTimeout,
 		MaxConcurrentStreams: cfg.MaxConcurrentStreams,
@@ -287,7 +304,11 @@ func startInstance(t *testing.T, o instanceOpts) *instance {
 	stuck := service.NewStuckScanner(repo, metrics, logger, cfg.CommandSentTimeout, cfg.Stuck.ScanBatch)
 	publisher := service.NewEventPublisher(events, eventLog, logger, cfg.Events.PublishBatch)
 	snapshot := service.NewSnapshot(repo, events, metrics, logger)
-	inst.loops.Add(4)
+	inst.loops.Add(5)
+	go func() {
+		defer inst.loops.Done()
+		wake.Run(loopCtx)
+	}()
 	go every(loopCtx, &inst.loops, cfg.Stuck.ScanInterval, cfg.RequestTimeout, "зависшие", logger, func(c context.Context) error {
 		_, err := stuck.Tick(c)
 		return err

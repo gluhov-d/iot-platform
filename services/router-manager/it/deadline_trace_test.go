@@ -128,6 +128,8 @@ func TestPollTraceHasRedisAndPostgresSpans(t *testing.T) {
 		case strings.Contains(s.scope, "redisotel") && s.name == "redis.dial":
 			dialN++
 			continue
+		case s.background:
+			continue // подписка потоков стартует асинхронно относительно сброса экспортёра и вызову не принадлежит
 		case strings.Contains(s.scope, "redisotel"):
 			redisN++
 		case strings.Contains(s.scope, "otelpgx"):

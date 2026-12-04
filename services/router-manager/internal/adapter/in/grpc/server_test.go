@@ -203,6 +203,12 @@ type startOpts struct {
 	reqTimeout time.Duration
 	reflection bool
 	dial       []grpc.DialOption
+	// Потоковая выдача (watch_test.go): nil — WatchCommands не подключён.
+	watch       Watcher
+	watchGauge  WatchTelemetry
+	maxStreams  int
+	maxDuration time.Duration
+	streamAuth  grpc.StreamServerInterceptor // nil — настоящий перехватчик над тестовыми ключами
 }
 
 func start(t *testing.T, so startOpts) *harness {
@@ -212,10 +218,25 @@ func start(t *testing.T, so startOpts) *harness {
 	if so.reqTimeout == 0 {
 		so.reqTimeout = defaultReqTime
 	}
+	if so.maxStreams == 0 {
+		so.maxStreams = 100
+	}
+	if so.maxDuration == 0 {
+		so.maxDuration = time.Minute
+	}
+	streamAuth := so.streamAuth
+	if streamAuth == nil {
+		streamAuth = routerStreamInterceptor(t, kr)
+	}
 	srv := NewServer(Options{
 		Admin:                so.admin,
 		Agent:                so.agent,
+		Watch:                so.watch,
+		WatchTelemetry:       so.watchGauge,
+		WatchMaxStreams:      so.maxStreams,
+		WatchMaxDuration:     so.maxDuration,
 		Auth:                 []grpc.UnaryServerInterceptor{adminStub(), routerInterceptor(t, kr)},
+		AuthStream:           []grpc.StreamServerInterceptor{streamAuth},
 		Telemetry:            tel,
 		RequestTimeout:       so.reqTimeout,
 		MaxConcurrentStreams: 100,

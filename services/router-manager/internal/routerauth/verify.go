@@ -29,8 +29,17 @@ func (k Keyring) Verify(c Call, m Meta, now time.Time) error {
 	}
 	// Подпись — только каноничная запись base64url: иначе одна и та же подпись имеет несколько строк, а ключ
 	// одноразовости (ReplayGuard) строится из строки (FR-018).
-	got, err := base64.RawURLEncoding.DecodeString(m.Sig)
-	if err != nil || len(got) != sha256.Size || base64.RawURLEncoding.EncodeToString(got) != m.Sig {
+	sc := getScratch()
+	defer putScratch(sc)
+	var got [sha256.Size]byte
+	if base64.RawURLEncoding.DecodedLen(len(m.Sig)) != sha256.Size {
+		return ErrFormat
+	}
+	sc.enc = append(sc.enc[:0], m.Sig...)
+	if n, err := base64.RawURLEncoding.Decode(got[:], sc.enc); err != nil || n != sha256.Size {
+		return ErrFormat
+	}
+	if sc.enc = base64.RawURLEncoding.AppendEncode(sc.enc[:0], got[:]); string(sc.enc) != m.Sig {
 		return ErrFormat
 	}
 	if c.RouterID != m.RouterID {
@@ -51,8 +60,9 @@ func (k Keyring) Verify(c Call, m Meta, now time.Time) error {
 	if d > k.maxSkew {
 		return ErrTimestamp
 	}
-	want := macOf(master, m.RouterID, SigningString(c, m.TS, m.Nonce))
-	if !hmac.Equal(got, want) {
+	sc.signing = appendSigning(sc.signing, c, m.TS, m.Nonce)
+	want := macOf(master, m.RouterID, sc.signing)
+	if !hmac.Equal(got[:], want) {
 		return ErrSignature
 	}
 	return nil

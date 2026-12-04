@@ -102,6 +102,12 @@
   `RouterManagerCommandStuck` остаётся на стандартном получателе с интервалом тишины «всегда»: экземпляры видны в Grafana и
   через API, попыток отправки нет (FR-011, research.md R19, [ADR-0025](../../docs/adr/0025-stuck-commands-and-alert.md)).
 
+### Session 2026-12-04 (необязательная часть)
+
+- Q: Нужна ли потоковая выдача и как её сочетать с опросом? → A: да, как необязательная часть FR-027 в той же ветке, что исправления
+  ревью: `WatchCommands` добавляется рядом с `PollCommand` (опрос остаётся), пробуждение — Redis Pub/Sub от `CreateCommand` плюс
+  резервная проверка базы по таймеру (решение владельца), нагрузка на базу сравнивается по `pg_stat_statements` ([ADR-0028](../../docs/adr/0028-watch-commands-stream.md), research.md R28).
+
 ### Session 2026-12-03 (ревью реализации)
 
 - Q: Правило `.gitignore` `out/` скрывало каталоги `internal/adapter/out/postgres` и `internal/adapter/out/redis`: исходников адаптеров
@@ -388,7 +394,11 @@
   с кэшем и без (`ROUTER_NEG_CACHE_ENABLED=false`, `pg_stat_statements`), один профиль pprof с выводами
   (`ROUTER_PPROF_ENABLED`); `sync.Pool` на горячем пути с замером до и после; потоковая выдача `WatchCommands` и сравнение
   с опросом под нагрузкой.
-  *Проверка*: отчёт `docs/load/router-manager-load.md` с числами и командами повторения.
+  `WatchCommands` — серверный поток в `RouterAgentService` рядом с `PollCommand` (protos 1.1.0, совместимо), решение — [ADR-0028](../../docs/adr/0028-watch-commands-stream.md):
+  подпись проверяется при открытии потока, выдача тем же `IssueNext` (ровно один раз при двух экземплярах), пробуждение по Redis Pub/Sub
+  и резервная проверка базы раз в `ROUTER_WATCH_FALLBACK_INTERVAL`; при недоступном Redis команды не теряются.
+  *Проверка*: отчёт `docs/load/router-manager-load.md` с числами и командами повторения; IT — команда приходит в поток раньше интервала
+  опроса и ровно один раз, при паузе Redis — по резервной проверке.
 
 ## Key Entities
 

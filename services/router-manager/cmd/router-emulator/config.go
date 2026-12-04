@@ -38,6 +38,12 @@ func loadSettings(lookup lookupFunc, seed int64) (emulator.Settings, runtimeConf
 	var err error
 	var raw string
 
+	if set.Mode, err = required(lookup, "EMULATOR_MODE"); err != nil {
+		return set, rc, err
+	}
+	if set.Mode != emulator.ModePoll && set.Mode != emulator.ModeWatch {
+		return set, rc, errors.New("переменная EMULATOR_MODE: нужно poll или watch")
+	}
 	if raw, err = required(lookup, "EMULATOR_ROUTERS"); err != nil {
 		return set, rc, err
 	}

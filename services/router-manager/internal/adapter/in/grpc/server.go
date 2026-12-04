@@ -3,6 +3,7 @@
 package grpc
 
 import (
+	"context"
 	"log/slog"
 	"net"
 	"time"
@@ -33,7 +34,15 @@ type Options struct {
 	Agent Agent
 	// Auth — проверки вызывающего по порядку: сервисный токен (RouterAdminService), подпись роутера (RouterAgentService).
 	// Каждая пропускает чужие методы без изменений.
-	Auth                 []grpc.UnaryServerInterceptor
+	Auth []grpc.UnaryServerInterceptor
+	// AuthStream — проверки вызывающего для потоковых методов (подпись роутера при открытии WatchCommands).
+	AuthStream []grpc.StreamServerInterceptor
+	// Watch — потоковая выдача (ADR-0028); nil — WatchCommands отвечает UNIMPLEMENTED.
+	Watch Watcher
+	// WatchTelemetry — число открытых потоков; nil допустим.
+	WatchTelemetry       WatchTelemetry
+	WatchMaxStreams      int           // ROUTER_WATCH_MAX_STREAMS
+	WatchMaxDuration     time.Duration // ROUTER_WATCH_MAX_DURATION
 	Telemetry            Telemetry
 	RequestTimeout       time.Duration
 	MaxConcurrentStreams uint32
@@ -47,6 +56,8 @@ type Server struct {
 	srv    *grpc.Server
 	health *health.Server
 	logger *slog.Logger
+	// stopStreams — начало остановки: потоки WatchCommands завершаются статусом OK, не дожидаясь срока жизни.
+	stopStreams context.CancelFunc
 }
 
 // NewServer собирает сервер; Serve запускает его.
@@ -69,9 +80,18 @@ func NewServer(o Options) *Server {
 		chain = append(chain, countAuth(ic, tel))
 	}
 
+	streamChain := []grpc.StreamServerInterceptor{
+		observeStreamInterceptor(tel),
+		recoverStreamInterceptor(logger),
+	}
+	for _, ic := range o.AuthStream {
+		streamChain = append(streamChain, countAuthStream(ic, tel))
+	}
+
 	srv := grpc.NewServer(
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.ChainUnaryInterceptor(chain...),
+		grpc.ChainStreamInterceptor(streamChain...),
 		grpc.MaxConcurrentStreams(o.MaxConcurrentStreams),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: keepaliveMinTime}),
 	)
@@ -79,11 +99,20 @@ func NewServer(o Options) *Server {
 	hs := health.NewServer()
 	grpc_health_v1.RegisterHealthServer(srv, hs)
 	routerv1.RegisterRouterAdminServiceServer(srv, &adminHandler{svc: o.Admin, logger: logger})
-	routerv1.RegisterRouterAgentServiceServer(srv, &agentHandler{svc: o.Agent, logger: logger})
+	streamsCtx, stopStreams := context.WithCancel(context.Background())
+	wtel := o.WatchTelemetry
+	if wtel == nil {
+		wtel = nopWatchTelemetry{}
+	}
+	routerv1.RegisterRouterAgentServiceServer(srv, &agentHandler{
+		svc: o.Agent, logger: logger,
+		watch: o.Watch, wtel: wtel, maxStreams: int64(o.WatchMaxStreams), maxDuration: o.WatchMaxDuration,
+		stopping: streamsCtx,
+	})
 	if o.Reflection {
 		reflection.Register(srv)
 	}
-	return &Server{srv: srv, health: hs, logger: logger}
+	return &Server{srv: srv, health: hs, logger: logger, stopStreams: stopStreams}
 }
 
 // Serve принимает соединения на lis; здоровье — SERVING перед приёмом.
@@ -98,6 +127,7 @@ func (s *Server) Serve(lis net.Listener) error {
 // (ROUTER_SHUTDOWN_TIMEOUT), затем обрываются.
 func (s *Server) Shutdown(timeout time.Duration) {
 	s.health.Shutdown()
+	s.stopStreams()
 	done := make(chan struct{})
 	go func() {
 		s.srv.GracefulStop()

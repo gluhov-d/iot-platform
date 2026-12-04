@@ -33,25 +33,36 @@ func NewRouterInterceptor(kr routerauth.Keyring, guard *ReplayGuard, clock Clock
 		if !strings.HasPrefix(info.FullMethod, RouterAgentPrefix) {
 			return handler(ctx, req)
 		}
-		meta, ok := routerMeta(ctx)
-		if !ok {
-			logger.WarnContext(ctx, "нет метаданных подписи роутера", "method", info.FullMethod)
-			return nil, status.Error(codes.Unauthenticated, "unauthenticated")
-		}
-		call := routerauth.Call{FullMethod: info.FullMethod, RouterID: meta.RouterID, Body: bodyOf(req)}
-		if err := kr.Verify(call, meta, clock.Now()); err != nil {
-			logger.WarnContext(ctx, "подпись роутера отклонена", "method", info.FullMethod, "router_id", meta.RouterID, "reason", err.Error())
-			return nil, status.Error(codes.Unauthenticated, "unauthenticated")
-		}
-		if err := guard.Check(ctx, meta.RouterID, meta.Sig); err != nil {
-			if status.Code(err) == codes.Unavailable {
-				return nil, err
-			}
-			logger.WarnContext(ctx, "повтор подписи роутера отклонён", "method", info.FullMethod, "router_id", meta.RouterID)
+		rid, err := verifyRouter(ctx, kr, guard, clock, logger, info.FullMethod, bodyOf(req))
+		if err != nil {
 			return nil, err
 		}
-		return handler(context.WithValue(ctx, routerIDKey{}, meta.RouterID), req)
+		return handler(context.WithValue(ctx, routerIDKey{}, rid), req)
 	}
+}
+
+// verifyRouter — проверка вызова роутера, общая для унарных и потоковых методов: метаданные → подпись по методу и
+// телу → одноразовость. Возвращает router_id из проверенной подписи; отказ — готовый статус gRPC.
+func verifyRouter(ctx context.Context, kr routerauth.Keyring, guard *ReplayGuard, clock Clock, logger *slog.Logger,
+	fullMethod string, body routerauth.Body) (string, error) {
+	meta, ok := routerMeta(ctx)
+	if !ok {
+		logger.WarnContext(ctx, "нет метаданных подписи роутера", "method", fullMethod)
+		return "", status.Error(codes.Unauthenticated, "unauthenticated")
+	}
+	call := routerauth.Call{FullMethod: fullMethod, RouterID: meta.RouterID, Body: body}
+	if err := kr.Verify(call, meta, clock.Now()); err != nil {
+		logger.WarnContext(ctx, "подпись роутера отклонена", "method", fullMethod, "router_id", meta.RouterID, "reason", err.Error())
+		return "", status.Error(codes.Unauthenticated, "unauthenticated")
+	}
+	if err := guard.Check(ctx, meta.RouterID, meta.Sig); err != nil {
+		if status.Code(err) == codes.Unavailable {
+			return "", err
+		}
+		logger.WarnContext(ctx, "повтор подписи роутера отклонён", "method", fullMethod, "router_id", meta.RouterID)
+		return "", err
+	}
+	return meta.RouterID, nil
 }
 
 // bodyOf — поля тела, которые покрывает подпись (data-model.md). PollCommand тела не имеет: поля пустые.

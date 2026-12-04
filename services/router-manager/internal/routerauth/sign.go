@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
+	"sync"
 	"time"
 )
 
@@ -91,17 +91,35 @@ func DeriveRouterKey(master []byte, routerID string) []byte {
 // SigningString — строка подписи: v1, полное имя метода, router_id, ts, nonce, command_id, outcome,
 // hex(SHA-256(message)); поля через \n, без завершающего перевода строки.
 func SigningString(c Call, ts, nonce string) string {
+	return string(appendSigning(nil, c, ts, nonce))
+}
+
+// appendSigning дописывает строку подписи в dst без промежуточных строк и срезов (горячий путь, FR-027).
+func appendSigning(dst []byte, c Call, ts, nonce string) []byte {
 	msum := sha256.Sum256([]byte(c.Body.Message))
-	return strings.Join([]string{
-		SigVersion,
-		c.FullMethod,
-		c.RouterID,
-		ts,
-		nonce,
-		c.Body.CommandID,
-		c.Body.Outcome,
-		hex.EncodeToString(msum[:]),
-	}, "\n")
+	dst = append(dst, SigVersion...)
+	for _, f := range [...]string{c.FullMethod, c.RouterID, ts, nonce, c.Body.CommandID, c.Body.Outcome} {
+		dst = append(dst, '\n')
+		dst = append(dst, f...)
+	}
+	dst = append(dst, '\n')
+	return hex.AppendEncode(dst, msum[:])
+}
+
+// scratch — буферы одного вызова Sign/Verify. Пул снимает с горячего пути выделения под строку подписи и base64
+// (замер до и после — docs/load/router-manager-load.md).
+type scratch struct {
+	signing []byte
+	enc     []byte
+}
+
+var scratchPool = sync.Pool{New: func() any { return &scratch{signing: make([]byte, 0, 512), enc: make([]byte, 0, 64)} }}
+
+func getScratch() *scratch { return scratchPool.Get().(*scratch) }
+
+func putScratch(s *scratch) {
+	s.signing, s.enc = s.signing[:0], s.enc[:0]
+	scratchPool.Put(s)
 }
 
 // Sign подписывает запрос текущим мастер-ключом; nonce новый на каждый вызов.
@@ -115,7 +133,10 @@ func (k Keyring) Sign(c Call, now time.Time) (Meta, error) {
 	}
 	nonce := base64.RawURLEncoding.EncodeToString(raw)
 	ts := strconv.FormatInt(now.Unix(), 10)
-	mac := macOf(k.keys[k.current], c.RouterID, SigningString(c, ts, nonce))
+	sc := getScratch()
+	defer putScratch(sc)
+	sc.signing = appendSigning(sc.signing, c, ts, nonce)
+	mac := macOf(k.keys[k.current], c.RouterID, sc.signing)
 	return Meta{
 		RouterID: c.RouterID,
 		TS:       ts,
@@ -126,9 +147,9 @@ func (k Keyring) Sign(c Call, now time.Time) (Meta, error) {
 }
 
 // macOf — HMAC-SHA256(K_r, строка подписи) с K_r, выведенным из мастер-ключа и роутера.
-func macOf(master []byte, routerID, signing string) []byte {
+func macOf(master []byte, routerID string, signing []byte) []byte {
 	m := hmac.New(sha256.New, DeriveRouterKey(master, routerID))
-	m.Write([]byte(signing))
+	m.Write(signing)
 	return m.Sum(nil)
 }
 

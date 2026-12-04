@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strconv"
@@ -151,6 +152,14 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 		NegCacheTTL:     cfg.NegCache.TTL,
 		GenTTL:          cfg.NegCache.GenTTL,
 	})
+	// Потоковая выдача (ADR-0028): одна подписка Redis на экземпляр (wake.Run в таймерах ниже), сигнал из Create.
+	wake := redisad.NewWake(rdb, logger)
+	cmds.WithWatch(service.WatchDeps{
+		Wakeups:          wake,
+		Notifier:         wake,
+		Metrics:          metrics,
+		FallbackInterval: cfg.Watch.FallbackInterval,
+	})
 	modes := pgad.NewModeStore(pool)
 	guard := auth.NewReplayGuard(auth.ReplayConfig{TTL: cfg.Auth.ReplayTTL, ModePoll: cfg.Auth.ModePoll},
 		redisad.NewReplay(rdb), pgad.NewReplayStore(pool), modes, clock, metrics, logger)
@@ -163,6 +172,11 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 		Admin:                cmds,
 		Agent:                cmds,
 		Auth:                 []grpc.UnaryServerInterceptor{verifier.UnaryInterceptor(), auth.NewRouterInterceptor(kr, guard, clock, logger)},
+		AuthStream:           []grpc.StreamServerInterceptor{auth.NewRouterStreamInterceptor(kr, guard, clock, logger, cfg.RequestTimeout)},
+		Watch:                cmds,
+		WatchTelemetry:       metrics,
+		WatchMaxStreams:      cfg.Watch.MaxStreams,
+		WatchMaxDuration:     cfg.Watch.MaxDuration,
 		Telemetry:            metrics,
 		RequestTimeout:       cfg.RequestTimeout,
 		MaxConcurrentStreams: cfg.MaxConcurrentStreams,
@@ -182,10 +196,7 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 
 	// Состояние готовности для /health/ready: true между началом приёма gRPC и началом остановки.
 	var serving atomic.Bool
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", metrics.Handler())
-	mux.HandleFunc("/health/live", liveHandler)
-	mux.HandleFunc("/health/ready", readyHandler(serving.Load, pool.Ping, cfg.RequestTimeout))
+	mux := newOpsMux(metrics.Handler(), serving.Load, pool.Ping, cfg.RequestTimeout, cfg.PprofEnabled)
 	httpSrv := &http.Server{Handler: mux, ReadHeaderTimeout: cfg.RequestTimeout}
 
 	// Таймеры живут дольше серверов: во время GracefulStop проходы ещё работают; останавливаются после него.
@@ -194,7 +205,11 @@ func serve(lookup func(string) (string, bool), stdout io.Writer) error {
 	stuck := service.NewStuckScanner(repo, metrics, logger, cfg.CommandSentTimeout, cfg.Stuck.ScanBatch)
 	publisher := service.NewEventPublisher(events, service.SlogEventLog{Handler: observability.NewEventHandler(stdout)}, logger, cfg.Events.PublishBatch)
 	snapshot := service.NewSnapshot(repo, events, metrics, logger)
-	loops.Add(4)
+	loops.Add(5)
+	go func() {
+		defer loops.Done()
+		wake.Run(loopCtx)
+	}()
 	go every(loopCtx, &loops, cfg.Stuck.ScanInterval, cfg.RequestTimeout, "зависшие", logger, func(c context.Context) error {
 		_, err := stuck.Tick(c)
 		return err
@@ -258,6 +273,22 @@ func (uuidIDs) NewID() (string, error) {
 }
 
 // liveHandler — /health/live: 200, пока процесс жив.
+// newOpsMux — HTTP-порт метрик: /metrics, проверки живости и готовности; /debug/pprof/ — только при ROUTER_PPROF_ENABLED (FR-027).
+func newOpsMux(metrics http.Handler, serving func() bool, ping func(context.Context) error, timeout time.Duration, pprofEnabled bool) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", metrics)
+	mux.HandleFunc("/health/live", liveHandler)
+	mux.HandleFunc("/health/ready", readyHandler(serving, ping, timeout))
+	if pprofEnabled {
+		mux.HandleFunc("/debug/pprof/", pprof.Index)
+		mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+		mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	}
+	return mux
+}
+
 func liveHandler(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }

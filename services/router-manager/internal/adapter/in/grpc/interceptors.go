@@ -82,3 +82,55 @@ func countAuth(ic grpc.UnaryServerInterceptor, tel Telemetry) grpc.UnaryServerIn
 		return resp, err
 	}
 }
+
+// Потоковые аналоги перехватчиков. Срок ROUTER_REQUEST_TIMEOUT к потоку не применяется (поток долгий по замыслу):
+// срок жизни потока — ROUTER_WATCH_MAX_DURATION в обработчике, срок проверки подписи — в самом перехватчике подписи.
+
+// observeStreamInterceptor измеряет итог потока: имя метода, код, длительность потока.
+func observeStreamInterceptor(tel Telemetry) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		start := time.Now()
+		err := handler(srv, ss)
+		tel.ObserveCall(info.FullMethod, status.Code(err).String(), time.Since(start))
+		return err
+	}
+}
+
+// recoverStreamInterceptor — как recoverInterceptor: паника обработчика → INTERNAL без текста и стека в ответе.
+func recoverStreamInterceptor(logger *slog.Logger) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				logger.ErrorContext(ss.Context(), "паника обработчика потока",
+					slog.String("method", info.FullMethod),
+					slog.String("panic_type", fmt.Sprintf("%T", r)),
+					slog.String("stack", string(debug.Stack())),
+				)
+				err = status.Error(codes.Internal, "internal error")
+			}
+		}()
+		return handler(srv, ss)
+	}
+}
+
+// countAuthStream считает отказы проверки вызывающего при открытии потока, не меняя её результата.
+func countAuthStream(ic grpc.StreamServerInterceptor, tel Telemetry) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		// Отказ самой проверки возвращается до вызова handler; ошибку обработчика (например, RESOURCE_EXHAUSTED)
+		// от отказа проверки отличает флаг.
+		reached := false
+		err := ic(srv, ss, info, func(srv any, ss grpc.ServerStream) error {
+			reached = true
+			return handler(srv, ss)
+		})
+		if !reached {
+			switch status.Code(err) {
+			case codes.Unauthenticated:
+				tel.AuthFailure(reasonUnauthenticated)
+			case codes.PermissionDenied:
+				tel.AuthFailure(reasonPermissionDenied)
+			}
+		}
+		return err
+	}
+}

@@ -16,6 +16,7 @@ var testKey = base64.StdEncoding.EncodeToString([]byte("тестовый-клю�
 // fullEnv — полный набор переменных эмулятора и подписи.
 func fullEnv() map[string]string {
 	return map[string]string{
+		"EMULATOR_MODE":              "poll",
 		"EMULATOR_ROUTERS":           "20",
 		"EMULATOR_POLL_INTERVAL":     "10s",
 		"EMULATOR_EXEC_DELAY":        "2s",
@@ -136,6 +137,31 @@ func TestRunSign_PrintsHeadersThatVerify(t *testing.T) {
 	}
 }
 
+// FR-027: подпись открытия потока WatchCommands для grpcurl — метод WatchCommands, тело пустое; подпись опроса для потока не годится.
+func TestRunSign_WatchCommandsHeadersVerifyOnlyForWatchMethod(t *testing.T) {
+	var out bytes.Buffer
+	now := time.Unix(1_800_000_000, 0)
+	if err := runSign([]string{"emu-router-1", "WatchCommands"}, lookupOf(fullEnv()), &out, now); err != nil {
+		t.Fatalf("runSign: %v", err)
+	}
+	meta := parseHeaders(t, out.String())
+	kr, err := loadKeyring(lookupOf(fullEnv()))
+	if err != nil {
+		t.Fatalf("loadKeyring: %v", err)
+	}
+	watch := routerauth.Call{FullMethod: "/iotplatform.router.v1.RouterAgentService/WatchCommands", RouterID: "emu-router-1"}
+	if err := kr.Verify(watch, meta, now); err != nil {
+		t.Fatalf("Verify для WatchCommands: %v", err)
+	}
+	poll := routerauth.Call{FullMethod: "/iotplatform.router.v1.RouterAgentService/PollCommand", RouterID: "emu-router-1"}
+	if err := kr.Verify(poll, meta, now); err == nil {
+		t.Fatal("подпись потока принята для PollCommand: метод должен входить в подпись")
+	}
+	if err := runSign([]string{"emu-router-1", "WatchCommands", "лишнее"}, lookupOf(fullEnv()), &out, now); err == nil {
+		t.Fatal("WatchCommands с аргументом тела принят")
+	}
+}
+
 // TestRunSign_ReportResultCoversBody: подпись ReportResult покрывает command_id, outcome (полное имя) и message.
 func TestRunSign_ReportResultCoversBody(t *testing.T) {
 	var out bytes.Buffer
@@ -204,5 +230,24 @@ func parseHeaders(t *testing.T, s string) routerauth.Meta {
 		Nonce:    vals[routerauth.HeaderNonce],
 		KeyID:    vals[routerauth.HeaderKeyID],
 		Sig:      vals[routerauth.HeaderSig],
+	}
+}
+
+// FR-027: способ получения команд — опрос или поток; значения по умолчанию нет.
+func TestLoadSettings_Mode(t *testing.T) {
+	for _, mode := range []string{"poll", "watch"} {
+		env := fullEnv()
+		env["EMULATOR_MODE"] = mode
+		set, _, err := loadSettings(lookupOf(env), 1)
+		if err != nil || set.Mode != mode {
+			t.Errorf("EMULATOR_MODE=%s: режим %q, ошибка %v", mode, set.Mode, err)
+		}
+	}
+	for _, bad := range []string{"stream", "WATCH", " watch"} {
+		env := fullEnv()
+		env["EMULATOR_MODE"] = bad
+		if _, _, err := loadSettings(lookupOf(env), 1); err == nil || !strings.Contains(err.Error(), "EMULATOR_MODE") {
+			t.Errorf("EMULATOR_MODE=%q: ошибка %v, want отказ с именем переменной", bad, err)
+		}
 	}
 }

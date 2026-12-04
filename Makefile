@@ -41,7 +41,7 @@ WAIT_TIMEOUT ?= 300
 .DEFAULT_GOAL := help
 .PHONY: help up up-obs nexus-up registry-up down stop start restart ps logs health urls pull build clean reset kafka-reset \
         psql redis-cli clickhouse-cli minio-check minio-ilm-expiry-check obs-check topics check check-local test integration-test coverage \
-        avros-up avros-check avros-release avros-bootstrap protos-check protos-up proxy-sql shard-of replication-status shard-backup shard-restore backup backup-list clickhouse-restore backup-check dcs-test dcs-it dcs-coverage dcs-quick-check ds-test ds-it ds-coverage ds-quick-check ds-client-check ds-client-release fep-quick-check failed-replay failed-replay-test schemas-register schemas rm-generate rm-test rm-coverage rm-it rm-emulator-up rm-quick-check
+        avros-up avros-check avros-release avros-bootstrap protos-check protos-up proxy-sql shard-of replication-status shard-backup shard-restore backup backup-list clickhouse-restore backup-check dcs-test dcs-it dcs-coverage dcs-quick-check ds-test ds-it ds-coverage ds-quick-check ds-client-check ds-client-release fep-quick-check failed-replay failed-replay-test schemas-register schemas rm-generate rm-test rm-coverage rm-it rm-emulator-up rm-quick-check rm-load
 
 ## ----------------------------------------------------------------- Справка
 help: ## Показать список команд
@@ -370,6 +370,8 @@ rm-emulator-up: ## Поднять эмулятор роутеров (профи�
 	@$(COMPOSE) --profile emulator ps --format '{{.Service}} {{.State}}' router-emulator
 rm-quick-check: ## Быстрая проверка поднятого стенда router-manager: выдача и ответ, зависшая команда, оповещение, отказ без токена (scripts/quick-check.sh)
 	@$(RM_DIR)/scripts/quick-check.sh
+rm-load: ## Нагрузочная проверка router-manager (FR-027) на ОДНОРАЗОВОМ стенде: кэш вкл/выкл, pg_stat_statements, профиль CPU (scripts/load-check.sh)
+	@$(RM_DIR)/scripts/load-check.sh
 schemas-register: ## Зарегистрировать схемы avros в Schema Registry (FULL_TRANSITIVE) одноразовой задачей compose (Schema Registry поднимает сама)
 	@echo "==> Schema Registry: регистрация схем avros"
 	@$(COMPOSE) up -d --wait schema-registry >/dev/null

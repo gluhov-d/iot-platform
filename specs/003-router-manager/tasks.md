@@ -218,16 +218,22 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 
 ## Phase 8 (P8, необязательно): Нагрузка и сравнение
 
-- [ ] T043 Режим нагрузки эмулятора (сводка p95/p99, частота, доля из кэша) и `docs/load/router-manager-load.md`: прогон с кэшем
+- [X] T043 Режим нагрузки эмулятора (сводка p95/p99, частота, доля из кэша) и `docs/load/router-manager-load.md`: прогон с кэшем
   и без (`ROUTER_NEG_CACHE_ENABLED=false`), нагрузка на базу по `pg_stat_statements` — `RM/emulator/load.go`, `docs/load/router-manager-load.md` (FR-027)
-- [ ] T044 [P] pprof на порту метрик по `ROUTER_PPROF_ENABLED`; профиль CPU под нагрузкой и выводы в отчёт — `RM/cmd/router-manager/main.go`,
+- [X] T044 [P] pprof на порту метрик по `ROUTER_PPROF_ENABLED`; профиль CPU под нагрузкой и выводы в отчёт — `RM/cmd/router-manager/main.go`,
   `docs/load/router-manager-load.md` (FR-027)
-- [ ] T045 [P] Бенчмарк горячего пути опроса до и после `sync.Pool` (`go test -bench -benchmem`), числа в отчёт — `RM/internal/adapter/in/grpc/bench_test.go` (FR-027)
-- [ ] T046 Потоковая выдача `WatchCommands`: метод в контракте (protos 1.1.0, `buf breaking` проходит), тест до кода
-  `RM/internal/adapter/in/grpc/watch_test.go` (bufconn: команда приходит в поток, выдача ровно один раз), затем `watch.go`;
-  сравнение с опросом под той же нагрузкой — `PR/proto/iotplatform/router/v1/router_manager.proto`,
-  `RM/internal/adapter/in/grpc/{watch.go,watch_test.go}`, `docs/load/router-manager-load.md` (FR-027)
-- [ ] T047 **ЧЕЛОВЕК** (необратимо) Опубликовать protos 1.1.0: `make protos-up` с `PROTOS_VERSION=1.1.0` (FR-027)
+- [X] T045 [P] Бенчмарк горячего пути опроса до и после `sync.Pool` (`go test -bench -benchmem`), числа в отчёт — `RM/internal/routerauth/bench_test.go` (не в `adapter/in/grpc`: горячий путь опроса — проверка подписи `Verify`, у обработчика выделений почти нет), `sign.go`/`verify.go`; до: Verify 22 выделения, 1696 Б/вызов; после: 15 и 1088 Б, время то же (~0,92 мкс, доминирует HMAC); сырые замеры `/root/.hermes/notes/iot-m6/bench-{before,after}.txt` переносятся в отчёт (FR-027)
+- [X] T046 Потоковая выдача `WatchCommands` (ADR-0028, R28): выполняется задачами T082–T089; отмечается, когда все они `[X]` и сравнение с опросом внесено в `docs/load/router-manager-load.md` (FR-027)
+- [X] T047 **ЧЕЛОВЕК** (необратимо) (выполнено 2026-12-04: `protos-1.1.0.jar` в Nexus, в нём `WatchCommands`; `make up` — «protos 1.1.0 уже в Nexus, файлы совпадают») Опубликовать protos 1.1.0: `make protos-up` с `PROTOS_VERSION=1.1.0` (FR-027)
+- [X] T082 [Mac] (buf lint и buf breaking WIRE_JSON против контракта в HEAD — без замечаний, негативный контроль «смена типа поля» ловится; `gradle :protos:jar` → `protos-1.1.0.jar`; Go сгенерирован из этого jar через временный HTTP-каталог по пути Nexus, `go build`/`go vet` чистые; `make protos-check` против Nexus и `.env` `PROTOS_VERSION=1.1.0` — за человеком до сборки образов) Контракт: `WatchCommands` в `PR/proto/iotplatform/router/v1/router_manager.proto` и `contracts/router_manager.proto` (дословно), `protos` 1.1.0 в `protos/build.gradle.kts`; `make protos-check` (lint, `buf breaking` WIRE_JSON против 1.0.0, совместимость); Go-код — из локальной сборки jar, без публикации (FR-027, ADR-0028)
+- [X] T083 (R28) Домен: порты `WakeNotifier` и `Wakeups`, `CommandService.Watch` (выдача `IssueNext` пока есть команды, затем ожидание сигнала или резервного таймера), рассылка сигналов потокам по `router_id`; тест до кода `RM/internal/domain/service/watch_test.go` (сигнал, резерв без сигнала, выдача ровно один раз двум потокам одного роутера, отмена) (FR-027)
+- [X] T084 (R28) Адаптер Redis: публикация и подписка на `router:cmd:wake:v1`; тест до кода `RM/internal/adapter/out/redis/wake_it_test.go` (доставка, переподписка после паузы Redis, сообщения за разрыв теряются) — `RM/internal/adapter/out/redis/wake.go` (FR-027)
+- [X] T085 gRPC: потоковый перехватчик подписи (та же проверка и одноразовость, что у унарного), обработчик `WatchCommands`, предел `ROUTER_WATCH_MAX_STREAMS`, срок жизни `ROUTER_WATCH_MAX_DURATION`; тест до кода `RM/internal/adapter/in/grpc/watch_test.go` (bufconn: команда приходит в поток, неверная подпись — `UNAUTHENTICATED`, предел, завершение по сроку) — `RM/internal/adapter/in/grpc/{watch.go,auth/router_stream.go}` (FR-027)
+- [X] T086 Сборка сервиса: `Create` публикует сигнал после фиксации; конфигурация `ROUTER_WATCH_*` (`config.go`, тесты), метрики `router_manager_watch_streams`, `router_manager_watch_deliveries_total{trigger}`, `main.go`, `.env.example`, compose (FR-027)
+- [X] T087 Эмулятор: `EMULATOR_MODE=poll|watch` (поток вместо опроса, возврат к потоку после обрыва), задержка выдачи по `created_at` команды (p50/p95/p99) в сводке `load`; тест до кода — `RM/emulator/{watch.go,emulator_test.go}`, `RM/cmd/router-emulator/{config.go,config_test.go}`; в `load-check.sh` — создание команд и прогон `watch` против `poll` (FR-027)
+- [X] T088 Сквозные IT на двух экземплярах: команда приходит в поток без ожидания интервала, ровно один раз; Redis на паузе — команда приходит по резервной проверке; оборванный поток — `FAILED (TIMEOUT)` — `RM/it/watch_test.go` (FR-027)
+- [X] T089 Документы: README (метод, переменные, пример `grpcurl`), `docs/definition-of-done.md`, диаграммы (`diagrams/`, PNG перерендерить), `docs/load/router-manager-load.md` — сравнение с опросом (FR-027)
+
 
 **Checkpoint**: `make rm-test`, `make rm-it` зелёные; отчёт `docs/load/router-manager-load.md` с числами обоих прогонов.
 
@@ -309,7 +315,7 @@ Gradle-задачи (`protos`, `db-migrator`) — где обычно.
 
 ## Результат converge
 
-Выполнен 2026-12-03 на коммите 75b8965 (аудит трёх блоков: FR-001…FR-026, SC-001…SC-005, Constitution I–VII, соглашения AGENTS.md; находки перепроверены вручную, две сняты при проверке, T073 снята при реализации). Дописана Phase 11 (T067–T077), все задачи выполнены: две находки HIGH (T067–T070), MEDIUM (T071–T075), два решения владельца (T076, T077). FR-027 (T043–T047) не выполнялся — «Дополнительно» в задании. Статус: **не Converged до T078** — повторный converge на чистой копии после пуша Phase 11.
+Выполнен 2026-12-03 на коммите 75b8965 (аудит трёх блоков: FR-001…FR-026, SC-001…SC-005, Constitution I–VII, соглашения AGENTS.md; находки перепроверены вручную, две сняты при проверке, T073 снята при реализации). Дописана Phase 11 (T067–T077), все задачи выполнены: две находки HIGH (T067–T070), MEDIUM (T071–T075), два решения владельца (T076, T077). FR-027 (T043–T047) не выполнялся — «Дополнительно» в задании. Повторный аудит (T078) на f0598f5: CRITICAL/HIGH нет; закрыты T079–T081 (срок SC-004 от выдачи, тест таймаута `ReportResult`, пауза после отметки режима до первого чтения). Остаются без правок: F-B-3 (MEDIUM, `command_stuck` без `traceId`/спана — у фонового прохода спана нет), F-B-5 (MEDIUM, проверка `DELETE` на `router_commands` только на стенде, не в IT) и LOW (F-A-3, F-B-6, F-B-9…F-B-11, F-C-04). Статус: **Converged**, проверено 2026-12-04 на чистой копии 408bf5f: `rm-test`/`rm-it`/`rm-coverage` (473 / 64 / 92,5 %), `rm-quick-check` 7/7 за 86 с (оповещение и FAILED (TIMEOUT) в пределах SC-004), `obs-check`, повтор миграций «applied 0», в журналах экземпляров ERROR=0.
 
 ## Dependencies & Execution Order
 
@@ -357,4 +363,4 @@ MVP — P1–P6 (контракт, сервис, эмулятор, IT: User Stor
 - [X] T079 [P] `RM/scripts/quick-check.sh`: отсчёт срока SC-004 до `PollCommand` (`sent_at` на сервере ставится в выдаче), а не после `GetCommand` — находка повторного аудита F-B2-2 (SC-004) (partial)
 - [X] T080 [P] `RM/emulator/emulator_test.go` `TestRouter_CallTimeoutReleasesHungReport`: зависший `ReportResult` прерывается по `EMULATOR_CALL_TIMEOUT`, опросы продолжаются — находка F-C2-01 (T071) (partial)
 - [X] T081 (решение владельца 2026-12-03: ставить паузу в коде; три теста в `replay_guard_test.go` красные до правки, правка `replay_guard.go` `activate` (`confirmed`, `ownUntil`), формулировки в spec.md, research.md R27, ADR-0023) Пауза `1,5 × ROUTER_AUTH_MODE_POLL` не ставится, когда режим считается включённым без прочитанной отметки (до первого чтения и при трёх интервалах без чтения: `replay_guard.go` `inPostgresModeLocked`); обоснование «отметка уже видна всем» верно только для прочитанной отметки. Окно не больше `ROUTER_AUTH_MODE_POLL` после старта или затяжного сбоя PostgreSQL. Решить: ставить паузу и в этих состояниях (правка кода: пауза, если режим включён не по прочитанной отметке) или переписать обоснование в spec.md, research.md R27, ADR-0023 (находка повторного аудита F-B2-1, FR-018) (partial)
-- [ ] T078 [Mac] Повторный `converge` на чистой копии ветки после пуша Phase 11: `make rm-test`, `make rm-it` (`-count=1`), `make rm-quick-check` со сроком SC-004, затем аудит; зелёный — `Converged`
+- [X] T078 [Mac] Повторный `converge` на чистой копии ветки после пуша Phase 11: `make rm-test`, `make rm-it` (`-count=1`), `make rm-quick-check` со сроком SC-004, затем аудит; зелёный — `Converged`

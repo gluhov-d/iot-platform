@@ -16,9 +16,11 @@ import (
 
 // Config — все параметры сервиса (plan.md «Переменные окружения», переменные, которые читает сам router-manager).
 type Config struct {
-	GRPCPort             int
-	MetricsPort          int
-	GRPCReflection       bool
+	GRPCPort       int
+	MetricsPort    int
+	GRPCReflection bool
+	// PprofEnabled — ROUTER_PPROF_ENABLED: /debug/pprof/ на порту метрик (FR-027, только для нагрузочной проверки).
+	PprofEnabled         bool
 	MaxConcurrentStreams uint32
 	ShutdownTimeout      time.Duration
 	// RequestTimeout — верхний срок обработки вызова; меньшее из него и срока клиента проходит до PostgreSQL и Redis.
@@ -32,6 +34,7 @@ type Config struct {
 	Stuck         Stuck
 	Events        Events
 	Auth          Auth
+	Watch         Watch
 	Keycloak      Keycloak
 	Observability Observability
 }
@@ -86,6 +89,16 @@ type Auth struct {
 	ModePoll time.Duration
 }
 
+// Watch — потоковая выдача WatchCommands (ADR-0028, FR-027).
+type Watch struct {
+	// FallbackInterval — ROUTER_WATCH_FALLBACK_INTERVAL: проверка базы потоком без сигнала Pub/Sub.
+	FallbackInterval time.Duration
+	// MaxDuration — ROUTER_WATCH_MAX_DURATION: предельное время жизни потока, затем сервер завершает его статусом OK.
+	MaxDuration time.Duration
+	// MaxStreams — ROUTER_WATCH_MAX_STREAMS: предел открытых потоков на экземпляр.
+	MaxStreams int
+}
+
 // Keycloak — проверка сервисного токена администратора (как device-service).
 type Keycloak struct {
 	IssuerURI      string
@@ -117,6 +130,7 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 
 	c.GRPCPort = r.port("ROUTER_MANAGER_GRPC_PORT")
 	c.MetricsPort = r.port("ROUTER_MANAGER_METRICS_PORT")
+	c.PprofEnabled = r.boolean("ROUTER_PPROF_ENABLED")
 	c.GRPCReflection = r.boolean("ROUTER_GRPC_REFLECTION")
 	c.MaxConcurrentStreams = uint32(r.integer("ROUTER_MAX_CONCURRENT_STREAMS"))
 	c.ShutdownTimeout = r.duration("ROUTER_SHUTDOWN_TIMEOUT")
@@ -157,6 +171,11 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 		ReplayTTL:    r.duration("ROUTER_AUTH_REPLAY_TTL"),
 		ModePoll:     r.duration("ROUTER_AUTH_MODE_POLL"),
 	}
+	c.Watch = Watch{
+		FallbackInterval: r.duration("ROUTER_WATCH_FALLBACK_INTERVAL"),
+		MaxDuration:      r.duration("ROUTER_WATCH_MAX_DURATION"),
+		MaxStreams:       r.integer("ROUTER_WATCH_MAX_STREAMS"),
+	}
 	c.Keycloak = Keycloak{
 		IssuerURI:          r.absURL("KEYCLOAK_ISSUER_URI"),
 		JWKSURI:            r.absURL("KEYCLOAK_JWK_SET_URI"),
@@ -194,6 +213,10 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 	// Пауза первого запроса при сбое Redis (1,5 × интервал) должна укладываться в половину срока запроса (ADR-0023).
 	if c.Auth.ModePoll*3/2 >= c.RequestTimeout/2 {
 		return Config{}, errors.New("config: ROUTER_AUTH_MODE_POLL × 1,5 должен быть меньше половины ROUTER_REQUEST_TIMEOUT")
+	}
+	// Резервная проверка срабатывает чаще, чем живёт поток: иначе за время потока она не успела бы ни разу.
+	if c.Watch.FallbackInterval >= c.Watch.MaxDuration {
+		return Config{}, errors.New("config: ROUTER_WATCH_FALLBACK_INTERVAL должен быть меньше ROUTER_WATCH_MAX_DURATION")
 	}
 	if c.NegCache.TTL+c.RequestTimeout >= 20*time.Second {
 		return Config{}, errors.New("config: ROUTER_NEG_CACHE_TTL + ROUTER_REQUEST_TIMEOUT должны быть меньше 20 с")

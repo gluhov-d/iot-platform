@@ -28,7 +28,12 @@ const roundRobin = `{"loadBalancingConfig":[{"round_robin":{}}]}`
 
 const usage = `Использование:
   router-emulator                       запуск флота (параметры — EMULATOR_* и ROUTER_AUTH_*)
+  router-emulator load
+      нагрузочный прогон EMULATOR_LOAD_DURATION, в конце одна строка сводки (режим, p50/p95/p99 опроса, частота, доля из кэша,
+      задержка выдачи deliver_* — от created_at команды до получения роутером); способ получения команд — EMULATOR_MODE=poll|watch;
+      EMULATOR_LOAD_SCRAPE_URLS — адреса /metrics экземпляров router-manager через запятую (для доли из кэша).
   router-emulator sign <router-id> PollCommand
+  router-emulator sign <router-id> WatchCommands
   router-emulator sign <router-id> ReportResult <command_id> <outcome> [message]
       печатает строки -H 'x-router-…: …' для grpcurl с новым nonce; ключ — ROUTER_AUTH_CURRENT_KEY_ID.
       метод — короткое имя или полное (/iotplatform.router.v1.RouterAgentService/PollCommand).
@@ -40,6 +45,14 @@ func main() {
 	args := os.Args[1:]
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
 		fmt.Print(usage)
+		return
+	}
+	if len(args) == 1 && args[0] == "load" {
+		logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+		if err := runLoad(logger, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "router-emulator load:", err)
+			os.Exit(1)
+		}
 		return
 	}
 	if len(args) > 0 && args[0] == "sign" {
@@ -105,7 +118,7 @@ func run(logger *slog.Logger) error {
 		defer close(fleetDone)
 		_ = fleet.Run(ctx)
 	}()
-	logger.Info("эмулятор запущен", "routers", set.Routers, "target", rc.target, "metrics_port", rc.metricsPort)
+	logger.Info("эмулятор запущен", "mode", set.Mode, "routers", set.Routers, "target", rc.target, "metrics_port", rc.metricsPort)
 
 	var runErr error
 	select {
@@ -133,6 +146,12 @@ func runSign(args []string, lookup lookupFunc, out io.Writer, now time.Time) err
 			return errors.New("PollCommand не принимает аргументов тела")
 		}
 		call.FullMethod = routerv1.RouterAgentService_PollCommand_FullMethodName
+	case "WatchCommands", routerv1.RouterAgentService_WatchCommands_FullMethodName:
+		// Открытие потока (ADR-0028): подписывается один раз, метод — WatchCommands, тело пустое.
+		if len(args) != 2 {
+			return errors.New("WatchCommands не принимает аргументов тела")
+		}
+		call.FullMethod = routerv1.RouterAgentService_WatchCommands_FullMethodName
 	case "ReportResult", routerv1.RouterAgentService_ReportResult_FullMethodName:
 		if len(args) < 4 || len(args) > 5 {
 			return errors.New("ReportResult: нужны <command_id> <outcome> и необязательный [message]")
@@ -147,7 +166,7 @@ func runSign(args []string, lookup lookupFunc, out io.Writer, now time.Time) err
 			call.Body.Message = args[4]
 		}
 	default:
-		return fmt.Errorf("неизвестный метод %q: PollCommand или ReportResult", method)
+		return fmt.Errorf("неизвестный метод %q: PollCommand, WatchCommands или ReportResult", method)
 	}
 
 	kr, err := loadKeyring(lookup)

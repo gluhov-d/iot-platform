@@ -2,8 +2,11 @@ package emulator
 
 import (
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"math/rand"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/metadata"
@@ -16,6 +19,7 @@ import (
 // Полные имена методов — как в строке подписи (data-model.md).
 const (
 	pollFullMethod   = "/iotplatform.router.v1.RouterAgentService/PollCommand"
+	watchFullMethod  = "/iotplatform.router.v1.RouterAgentService/WatchCommands"
 	reportFullMethod = "/iotplatform.router.v1.RouterAgentService/ReportResult"
 )
 
@@ -51,6 +55,10 @@ func (r *router) run(ctx context.Context, startDelay time.Duration) {
 	if !sleep(ctx, startDelay) {
 		return
 	}
+	if r.set.Mode == ModeWatch {
+		r.runWatch(ctx)
+		return
+	}
 	for ctx.Err() == nil {
 		more := r.pollOnce(ctx)
 		if ctx.Err() != nil {
@@ -63,6 +71,82 @@ func (r *router) run(ctx context.Context, startDelay time.Duration) {
 			return
 		}
 	}
+}
+
+// runWatch — цикл роутера в режиме потока (ADR-0028): команды приходят в поток, опроса нет. Поток закрыт сервером со
+// статусом OK (срок жизни, остановка экземпляра) — подключение заново сразу, с новой подписью. Поток отклонён или оборван
+// (предел потоков, метод не поддержан, сеть) — роутер опрашивает как в режиме poll, затем через PollInterval снова
+// пробует поток. Ответы на команды уходят в своих горутинах: исполнение не задерживает приём следующей команды.
+func (r *router) runWatch(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for ctx.Err() == nil {
+		err := r.watchOnce(ctx, &wg)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			r.m.watchStreams.WithLabelValues("ended").Inc()
+			continue
+		}
+		r.m.watchStreams.WithLabelValues("error").Inc()
+		r.log.Warn("поток не удался, опрос", "code", status.Code(err).String())
+		for more := r.pollOnce(ctx); more && ctx.Err() == nil; more = r.pollOnce(ctx) {
+		}
+		if !sleep(ctx, r.set.PollInterval) {
+			return
+		}
+	}
+}
+
+// watchOnce открывает один поток и читает его до конца. nil — сервер закрыл поток со статусом OK.
+// Открытие подписывается заново (R17): окно времени подписи действует на каждое подключение.
+func (r *router) watchOnce(ctx context.Context, wg *sync.WaitGroup) error {
+	callCtx, err := r.signed(ctx, watchFullMethod, routerauth.Body{})
+	if err != nil {
+		r.log.Error("подпись открытия потока не сформирована", "err", err.Error())
+		return err
+	}
+	streamCtx, cancel := context.WithCancel(callCtx)
+	defer cancel()
+	stream, err := r.client.WatchCommands(streamCtx, &routerv1.WatchCommandsRequest{})
+	if err != nil {
+		return err
+	}
+	for {
+		resp, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		cmd := resp.GetCommand()
+		if cmd == nil {
+			continue
+		}
+		r.recordDelivery(cmd)
+		r.m.commands.Inc()
+		d := r.decide() // решение — в этой горутине: у роутера свой неразделяемый генератор
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.respond(ctx, cmd, d)
+		}()
+	}
+}
+
+// recordDelivery записывает задержку выдачи: от created_at команды до получения роутером.
+func (r *router) recordDelivery(cmd *routerv1.RouterCommand) {
+	ts := cmd.GetCreatedAt()
+	if ts == nil {
+		return
+	}
+	d := r.now().Sub(ts.AsTime())
+	if d < 0 {
+		d = 0 // часы эмулятора и сервиса расходятся: отрицательной задержки не бывает
+	}
+	r.m.deliveries.Observe(d)
 }
 
 // pollOnce делает один опрос и при команде её обрабатывает. Возвращает more_pending (false при ошибке).
@@ -86,6 +170,7 @@ func (r *router) pollOnce(ctx context.Context) bool {
 		r.log.Warn("опрос не удался", "code", status.Code(err).String())
 		return false
 	}
+	r.m.latencies.Observe(time.Since(began))
 	cmd := resp.GetCommand()
 	if cmd == nil {
 		r.m.polls.WithLabelValues("empty").Inc()
@@ -93,13 +178,13 @@ func (r *router) pollOnce(ctx context.Context) bool {
 	}
 	r.m.polls.WithLabelValues("command").Inc()
 	r.m.commands.Inc()
-	r.execute(ctx, cmd)
+	r.recordDelivery(cmd)
+	r.respond(ctx, cmd, r.decide())
 	return resp.GetMorePending()
 }
 
-// execute решает исход команды: молчание — без задержки и без ответа; иначе — задержка исполнения и ReportResult.
-func (r *router) execute(ctx context.Context, cmd *routerv1.RouterCommand) {
-	d := r.decide()
+// respond выполняет решение d по команде: молчание — без задержки и без ответа; иначе — задержка исполнения и ReportResult.
+func (r *router) respond(ctx context.Context, cmd *routerv1.RouterCommand, d decision) {
 	if d == decSilent {
 		r.m.silent.Inc()
 		r.log.Debug("команда получена, ответ не отправляется", "command_id", cmd.GetCommandId())

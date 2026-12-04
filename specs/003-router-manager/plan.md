@@ -82,6 +82,7 @@ infrastructure/config/grafana/provisioning/alerting/router-manager.yaml
 | Зависшие команды: смена статуса и событие одним выражением, публикация из outbox в лог | Остановка экземпляра между шагами не теряет оповещение; дубль строки не даёт второго оповещения (R25) | 0025 |
 | Создание: `request_id` обязателен, ответ из записи и `created`, причина ошибки в `ErrorInfo` | Неизвестный результат записи разрешается повтором (R24) | 0027 |
 | Проект protos, Go-код генерируется при сборке из артефакта Nexus; один Go-модуль | Одна версия контракта у всех; один сгенерированный пакет в бинарнике (R13, R14, R20, R21) | 0024 |
+| `WatchCommands`: поток рядом с опросом, выдача тем же `IssueNext`, пробуждение Redis Pub/Sub, резервная проверка по таймеру | Мгновенная выдача без потери при сбое Redis; сравнение с опросом под нагрузкой (R28) | 0028 |
 | Проход зависших в каждом экземпляре, событие лога → правило Grafana по Loki | Оповещение на каждую команду без метки `command_id` у метрик (R2, R18) | 0025 |
 | База `iot_commands` на общем PostgreSQL, своя роль, миграции db-migrator | «Своя база» без нового экземпляра; схема — только миграциями (R22) | 0026 |
 
@@ -135,11 +136,13 @@ infrastructure/config/grafana/provisioning/alerting/router-manager.yaml
 | `ROUTER_GRPC_REFLECTION` / `ROUTER_MAX_CONCURRENT_STREAMS` / `ROUTER_SHUTDOWN_TIMEOUT` | `true` / `1000` / `10s` | сервер |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` / `LOG_LEVEL` | `http://alloy:4319` / `router-manager` / `INFO` | наблюдаемость |
 | `ROUTER_PPROF_ENABLED` | `false` | pprof на порту метрик (необязательная часть) |
+| `ROUTER_WATCH_FALLBACK_INTERVAL` / `ROUTER_WATCH_MAX_DURATION` / `ROUTER_WATCH_MAX_STREAMS` | `5s` / `10m` / `10000` | `WatchCommands` (ADR-0028, необязательная часть): резервная проверка базы без сигнала, предельное время жизни потока, предел потоков на экземпляр |
 | `PROTOS_VERSION` / `PROTOS_IMAGE_TAG` | `1.0.0` / `0.1.0` | версия контракта для сборки, образ protos-publish |
 | `ROUTER_MANAGER_IMAGE_TAG` | `0.1.0` | теги образов router-manager и эмулятора |
 | `EMULATOR_ROUTERS` / `EMULATOR_POLL_INTERVAL` / `EMULATOR_EXEC_DELAY` | `20` / `10s` / `2s` | эмулятор |
 | `EMULATOR_FAILURE_RATE` / `EMULATOR_SILENT_RATE` / `EMULATOR_ROUTER_PREFIX` | `0.1` / `0.05` / `emu-router-` | эмулятор |
 | `EMULATOR_TARGET` / `EMULATOR_METRICS_PORT` | `dns:///router-manager:9090` / `8082` | эмулятор |
+| `EMULATOR_MODE` | `poll` | способ получения команд роутерами эмулятора: `poll` (опрос) или `watch` (`WatchCommands`, ADR-0028) |
 | `ROUTER_MANAGER_DB_NAME` | `iot_commands` | `router-manager-db-init` |
 | `DB_URL`, `DB_USER` / `DB_PASSWORD` у `db-migrator-router-manager` | `jdbc:postgresql://${POSTGRES_HOST}:${POSTGRES_PORT}/${ROUTER_MANAGER_DB_NAME}`, `${POSTGRES_USER}` / `${POSTGRES_PASSWORD}` | миграции под владельцем базы (`MIGRATION_SET=router-manager`), значения — в Compose из уже существующих переменных |
 

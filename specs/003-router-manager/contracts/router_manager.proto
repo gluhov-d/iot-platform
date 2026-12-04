@@ -27,6 +27,11 @@ service RouterAgentService {
   // Опрос: самая старая команда в статусе NEW переводится в SENT и возвращается. Нет команды — штатный
   // ответ OK без поля command (ADR-0021, ADR-0022).
   rpc PollCommand(PollCommandRequest) returns (PollCommandResponse);
+  // Поток команд (ADR-0028): подпись проверяется при открытии потока. Каждая выданная команда переводится NEW → SENT и
+  // отправляется ровно один раз; команда отдельным сообщением. Сервер завершает поток статусом OK не позже
+  // ROUTER_WATCH_MAX_DURATION — роутер подключается заново. Предел потоков экземпляра исчерпан — RESOURCE_EXHAUSTED:
+  // роутер возвращается к PollCommand.
+  rpc WatchCommands(WatchCommandsRequest) returns (stream WatchCommandsResponse);
   // Результат выполнения. Повтор и ответ на уже завершённую команду итог не меняют.
   rpc ReportResult(ReportResultRequest) returns (ReportResultResponse);
 }
@@ -112,6 +117,12 @@ message PollCommandResponse {
   RouterCommand command = 1;
   // В статусе NEW для роутера есть ещё команды: опросить сразу, не дожидаясь интервала.
   bool more_pending = 2;
+}
+
+message WatchCommandsRequest {}
+
+message WatchCommandsResponse {
+  RouterCommand command = 1;
 }
 
 message ReportResultRequest {

@@ -4,12 +4,14 @@ package it
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc"
@@ -130,6 +132,8 @@ type p6cSpanSnap struct {
 	spanID      string
 	parentID    string
 	parentValid bool
+	// background — спан фоновой подписки на сигналы потоков (Wake.Run, ADR-0028): стартует вне вызова, своя трасса.
+	background bool
 }
 
 // p6cSpansOf — снимок спанов экспортёра в памяти.
@@ -143,6 +147,7 @@ func p6cSpansOf(exp *tracetest.InMemoryExporter) []p6cSpanSnap {
 			spanID:      s.SpanContext.SpanID().String(),
 			parentID:    s.Parent.SpanID().String(),
 			parentValid: s.Parent.IsValid(),
+			background:  isWakeSpan(s.Attributes),
 		})
 	}
 	return out
@@ -160,4 +165,14 @@ func p6cTracing() *tracetest.InMemoryExporter {
 		otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(p6cSpans)))
 	})
 	return p6cSpans
+}
+
+// isWakeSpan — спан Redis, созданный фоновой подпиской Wake.Run: по атрибуту code.function (его ставит redisotel).
+func isWakeSpan(attrs []attribute.KeyValue) bool {
+	for _, a := range attrs {
+		if string(a.Key) == "code.function" && strings.Contains(a.Value.Emit(), "(*Wake).Run") {
+			return true
+		}
+	}
+	return false
 }

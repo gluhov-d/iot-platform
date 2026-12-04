@@ -1,0 +1,49 @@
+%% router-manager: потоковая выдача WatchCommands рядом с опросом (FR-027, ADR-0028, R28)
+sequenceDiagram
+    autonumber
+    participant R as Роутер (router-emulator, EMULATOR_MODE=watch)
+    participant RM as router-manager (экземпляр 1)
+    participant RM2 as router-manager (экземпляр 2)
+    participant RD as Redis master (адрес от Sentinel)
+    participant PG as PostgreSQL iot_commands
+    participant A as Администратор
+
+    Note over RM,RM2: Каждый экземпляр держит ОДНУ подписку Redis на router:cmd:wake:v1<br/>и рассылает сигналы своим потокам по router_id
+    R->>RM: WatchCommands() + подпись HMAC открытия (метод WatchCommands, тело пустое)
+    RM->>RM: потоковый перехватчик: подпись и одноразовость (как у унарных),<br/>срок проверки ROUTER_REQUEST_TIMEOUT
+    break подпись неверна или повтор
+        RM-->>R: UNAUTHENTICATED
+    end
+    break открытых потоков уже ROUTER_WATCH_MAX_STREAMS
+        RM-->>R: RESOURCE_EXHAUSTED — роутер возвращается к PollCommand
+    end
+    RM->>RM: подписка потока на сигналы роутера (раньше первой проверки базы)
+    RM->>PG: UPDATE … SKIP LOCKED RETURNING (IssueNext, trigger = initial)
+    PG-->>RM: команд нет
+    Note over R,RM: Поток открыт, опроса нет
+
+    A->>RM2: CreateCommand(router_id, type, request_id) + Bearer JWT
+    RM2->>PG: INSERT команда NEW
+    RM2->>RD: bump поколения router:cmd:gen:v1 (негативный кэш опроса)
+    RM2->>RD: PUBLISH router:cmd:wake:v1 router_id — после фиксации
+    Note over RM2,RD: Ошибка публикации ответ администратору не меняет:<br/>команда в базе, поток проверит её по резервному таймеру
+    RM2-->>A: OK, command, created = true
+    RD-->>RM: сообщение router_id (подписка экземпляра 1)
+    RD-->>RM2: сообщение router_id (подписка экземпляра 2)
+    RM->>PG: UPDATE … SKIP LOCKED RETURNING (trigger = notify), пока есть команды
+    Note over RM,PG: Два потока одного роутера на двух экземплярах получают<br/>каждую команду ровно один раз — выдача тем же SKIP LOCKED, что у опроса
+    PG-->>RM: команда SENT
+    RM-->>R: WatchCommandsResponse (RouterCommand)
+    R->>RM2: ReportResult(command_id, исход) + подпись — унарный вызов, как после опроса
+
+    loop каждые ROUTER_WATCH_FALLBACK_INTERVAL без сигнала
+        RM->>PG: IssueNext (trigger = fallback)
+    end
+    Note over RM,RD: Redis недоступен, подписка разорвана или смена мастера:<br/>сигнала нет — команду возвращает резервная проверка, потеря команды исключена,<br/>задержка выдачи не больше ROUTER_WATCH_FALLBACK_INTERVAL
+
+    alt поток живёт ROUTER_WATCH_MAX_DURATION или экземпляр останавливается
+        RM-->>R: статус OK (клиент видит конец потока)
+        R->>RM: WatchCommands() заново с НОВОЙ подписью
+    else поток оборван после выдачи
+        Note over R,PG: Команда остаётся SENT, ответа нет — через ROUTER_COMMAND_SENT_TIMEOUT<br/>проход зависших переводит её в FAILED (TIMEOUT), rm-stuck-command-sequence
+    end
