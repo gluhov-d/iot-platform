@@ -29,3 +29,4 @@
 | [0025](0025-stuck-commands-and-alert.md) | Зависшие команды и оповещение на каждую |
 | [0026](0026-router-manager-database.md) | База router-manager и миграции |
 | [0027](0027-idempotent-create-command.md) | Идемпотентное создание команды и неизвестный результат записи |
+| [0028](0028-watch-commands-stream.md) | Потоковая выдача WatchCommands рядом с опросом |

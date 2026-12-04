@@ -1,0 +1,8 @@
+# Сгенерированный из protos код (scripts/generate.sh)
+internal/gen/
+
+# Артефакты сборки, тестов и покрытия
+coverage.out
+*.test
+*.prof
+/bin/

@@ -8,6 +8,10 @@
       "device-service": [
         { "name": "devices.read" },
         { "name": "devices.write" }
+      ],
+      "router-manager": [
+        { "name": "commands.read" },
+        { "name": "commands.write" }
       ]
     }
   },
@@ -69,6 +73,64 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "router-manager",
+      "name": "Управление роутерами (resource server)",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "router-manager-consumer",
+      "name": "Сервис-потребитель router-manager (роли чтения и записи)",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "secret": "${ROUTER_MANAGER_CONSUMER_SECRET}",
+      "protocolMappers": [
+        {
+          "name": "router-manager-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "router-manager",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "router-manager-reader",
+      "name": "Сервис только для чтения router-manager",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "secret": "${ROUTER_MANAGER_READER_SECRET}",
+      "protocolMappers": [
+        {
+          "name": "router-manager-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "router-manager",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -86,6 +148,22 @@
       "serviceAccountClientId": "device-service-reader",
       "clientRoles": {
         "device-service": [ "devices.read" ]
+      }
+    },
+    {
+      "username": "service-account-router-manager-consumer",
+      "enabled": true,
+      "serviceAccountClientId": "router-manager-consumer",
+      "clientRoles": {
+        "router-manager": [ "commands.read", "commands.write" ]
+      }
+    },
+    {
+      "username": "service-account-router-manager-reader",
+      "enabled": true,
+      "serviceAccountClientId": "router-manager-reader",
+      "clientRoles": {
+        "router-manager": [ "commands.read" ]
       }
     }
   ]

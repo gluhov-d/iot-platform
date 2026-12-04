@@ -15,14 +15,14 @@ import java.util.Map;
  * шардах; иначе 1, и стенд дальше не поднимается (Proxy и сервис ждут успешного завершения в depends_on).
  */
 public final class DbMigrator {
-    public static final String LOCATION = "classpath:db/migration/devices";
+    public static final String LOCATION = MigrationTarget.DEVICES_LOCATION;
 
     private DbMigrator() {
     }
 
     public static void main(String[] args) {
         try {
-            Map<String, String> versions = migrateAll(ShardTarget.fromEnvironment(System.getenv()));
+            Map<String, String> versions = migrateTargets(MigrationTarget.fromEnvironment(System.getenv()));
             System.out.println("==> db-migrator: schema version " + versions.values().iterator().next()
                     + " on all shards " + versions.keySet());
         } catch (RuntimeException e) {
@@ -37,8 +37,19 @@ public final class DbMigrator {
      * @return версия схемы по имени шарда
      */
     public static Map<String, String> migrateAll(List<ShardTarget> targets) {
+        return migrateTargets(targets.stream()
+                .map(shard -> new MigrationTarget(shard.name(), shard.url(), shard.user(), shard.password(), LOCATION))
+                .toList());
+    }
+
+    /**
+     * Применяет миграции каждого набора к своей цели и сверяет версии между целями одного набора.
+     *
+     * @return версия схемы по имени цели
+     */
+    public static Map<String, String> migrateTargets(List<MigrationTarget> targets) {
         Map<String, String> versions = new LinkedHashMap<>();
-        for (ShardTarget target : targets) {
+        for (MigrationTarget target : targets) {
             versions.put(target.name(), migrate(target));
         }
         if (versions.values().stream().distinct().count() != 1) {
@@ -47,10 +58,11 @@ public final class DbMigrator {
         return versions;
     }
 
-    static String migrate(ShardTarget target) {
+    static String migrate(MigrationTarget target) {
         Flyway flyway = Flyway.configure()
                 .dataSource(target.url(), target.user(), target.password())
-                .locations(LOCATION)
+                .locations(target.location())
+                .placeholders(target.placeholders())
                 // Шард мог только что стартовать: повторяем подключение до ~20 с, а не падаем сразу.
                 // Неверный пароль Flyway тоже повторяет - отказ придёт через то же время
                 .connectRetries(10)

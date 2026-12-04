@@ -7,6 +7,8 @@ rootProject.name = "iot-platform"
 include("services:events-collector-service")
 // Avro-схемы платформы: avros/avro -> jar с классами, публикуется в Nexus
 include("avros")
+// Контракты protobuf платформы: proto/** -> jar protos в Nexus; сервисы берут его явной версией (ADR-0024)
+include("protos")
 include("services:db-migrator")
 findProject(":services:db-migrator")?.name = "db-migrator"
 // Реестр устройств: приём DeviceInfo из Kafka и запись через ShardingSphere-Proxy
