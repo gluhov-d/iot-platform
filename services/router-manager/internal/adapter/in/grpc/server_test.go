@@ -208,7 +208,11 @@ type startOpts struct {
 	watchGauge  WatchTelemetry
 	maxStreams  int
 	maxDuration time.Duration
-	streamAuth  grpc.StreamServerInterceptor // nil — настоящий перехватчик над тестовыми ключами
+	sendTimeout time.Duration
+	// Проверка живости клиента (keepalive сервера); wrapConn подменяет соединение клиента (мёртвый клиент без FIN).
+	keepaliveTime, keepaliveTimeout time.Duration
+	wrapConn                        func(net.Conn) net.Conn
+	streamAuth                      grpc.StreamServerInterceptor // nil — настоящий перехватчик над тестовыми ключами
 }
 
 func start(t *testing.T, so startOpts) *harness {
@@ -235,6 +239,9 @@ func start(t *testing.T, so startOpts) *harness {
 		WatchTelemetry:       so.watchGauge,
 		WatchMaxStreams:      so.maxStreams,
 		WatchMaxDuration:     so.maxDuration,
+		WatchSendTimeout:     so.sendTimeout,
+		KeepaliveTime:        so.keepaliveTime,
+		KeepaliveTimeout:     so.keepaliveTimeout,
 		Auth:                 []grpc.UnaryServerInterceptor{adminStub(), routerInterceptor(t, kr)},
 		AuthStream:           []grpc.StreamServerInterceptor{streamAuth},
 		Telemetry:            tel,
@@ -249,7 +256,13 @@ func start(t *testing.T, so startOpts) *harness {
 	t.Cleanup(func() { srv.Shutdown(5 * time.Second) })
 
 	dial := append([]grpc.DialOption{
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			c, err := lis.DialContext(ctx)
+			if err == nil && so.wrapConn != nil {
+				c = so.wrapConn(c)
+			}
+			return c, err
+		}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	}, so.dial...)
 	conn, err := grpc.NewClient("passthrough:///bufnet", dial...)

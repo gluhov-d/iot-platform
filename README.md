@@ -1857,7 +1857,7 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 | `ROUTER_EVENT_PUBLISH_INTERVAL`, `ROUTER_EVENT_PUBLISH_BATCH` | публикация событий outbox в журнал (ADR-0025) |
 | `ROUTER_STATUS_SNAPSHOT_INTERVAL` | период снимка статусов команд для метрики |
 | `ROUTER_PPROF_ENABLED` | `true` включает `/debug/pprof/` на служебном порту; на обычном стенде `false` (нужен нагрузочной проверке, раздел 24.12); без значения сервис не стартует |
-| `ROUTER_WATCH_FALLBACK_INTERVAL`, `ROUTER_WATCH_MAX_DURATION`, `ROUTER_WATCH_MAX_STREAMS` | поток `WatchCommands` (раздел 24.11): резервная проверка базы без сигнала, предельное время жизни потока, предел потоков на экземпляр; резерв строго меньше срока жизни потока, иначе сервис не стартует |
+| `ROUTER_WATCH_FALLBACK_INTERVAL`, `ROUTER_WATCH_MAX_DURATION`, `ROUTER_WATCH_MAX_STREAMS`, `ROUTER_WATCH_SEND_TIMEOUT`, `ROUTER_GRPC_KEEPALIVE_TIME`, `ROUTER_GRPC_KEEPALIVE_TIMEOUT` | поток `WatchCommands` (раздел 24.11): резервная проверка базы без сигнала, предельное время жизни потока, предел потоков на экземпляр; резерв строго меньше срока жизни потока, иначе сервис не стартует |
 | `ROUTER_AUTH_KEYS` | мастер-ключи подписи роутеров: `id:base64[,id:base64]` (секрет) |
 | `ROUTER_AUTH_CURRENT_KEY_ID` | идентификатор мастер-ключа, которым подписывает эмулятор |
 | `ROUTER_AUTH_MAX_SKEW` | окно времени подписи (±) |
@@ -1905,8 +1905,8 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 
 ### 24.8 Тесты
 
-* unit (`make rm-test`, `go test -race ./...`): 569 тестов (241 верхнего уровня, остальные — подтесты), без `DATA RACE`;
-* покрытие строк (`make rm-coverage`): 93,2 %, порог 70 %;
+* unit (`make rm-test`, `go test -race ./...`): 588 тестов (244 верхнего уровня, остальные — подтесты), без `DATA RACE`;
+* покрытие строк (`make rm-coverage`): 93,7 %, порог 70 %;
 * интеграционные (`make rm-it`): 77 тестов (адаптеры PostgreSQL и Redis — 30, сквозные в `it/` — 47; верхнего уровня 28 и 38) — полный путь, отказ роутера, зависшая команда и оповещение, два экземпляра,
   негативный кэш, Redis на паузе, авторизация администратора и роутера, повтор подписи (в том числе общий режим PostgreSQL при обрыве Redis у одного экземпляра), строка `command_stuck` при `LOG_LEVEL=ERROR`, сроки и трассы, потоковая выдача `WatchCommands` (раздел 24.11).
 
@@ -1922,7 +1922,7 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 | Команда FAILED `TIMEOUT` без ответа роутера | так и задумано: повторной выдачи нет; новую команду создаёт администратор |
 | Поток `WatchCommands` отвечает `RESOURCE_EXHAUSTED` | на экземпляре открыто `ROUTER_WATCH_MAX_STREAMS` потоков (метрика `router_manager_watch_streams`); роутер должен вернуться к опросу |
 | Команда приходит в поток с задержкой до `ROUTER_WATCH_FALLBACK_INTERVAL` | сигнал не дошёл (Redis недоступен или подписка разорвана): растёт `router_manager_cache_errors_total{op="wake"}`, выдачи идут с `trigger="fallback"` в `router_manager_watch_deliveries_total` |
-| `router-manager` или эмулятор не стартует: переменная не задана | в `.env` нет ключей из `.env.example`: `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_FALLBACK_INTERVAL`, `ROUTER_WATCH_MAX_DURATION`, `ROUTER_WATCH_MAX_STREAMS`, для эмулятора — `EMULATOR_MODE`, `EMULATOR_WATCH_STREAM_TIMEOUT` |
+| `router-manager` или эмулятор не стартует: переменная не задана | в `.env` нет ключей из `.env.example`: `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_FALLBACK_INTERVAL`, `ROUTER_WATCH_MAX_DURATION`, `ROUTER_WATCH_MAX_STREAMS`, `ROUTER_WATCH_SEND_TIMEOUT`, `ROUTER_GRPC_KEEPALIVE_TIME`, `ROUTER_GRPC_KEEPALIVE_TIMEOUT`, для эмулятора — `EMULATOR_MODE`, `EMULATOR_WATCH_STREAM_TIMEOUT` |
 | Нет экземпляра оповещения | поднят ли профиль `observability` (`make logs S=grafana`); правило — Grafana → Alerting → Alert rules |
 | `router-manager` не `healthy` | `make logs S=router-manager`; частые причины — база и роль (`router-manager-db-init`), Keycloak, Sentinel |
 | `make rm-test` / `make rm-it` не стартуют | Docker Desktop запущен; `rm-it` монтирует `/var/run/docker.sock` |
@@ -1956,6 +1956,10 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
   недоступен — команды не теряются, задержка выдачи не больше резервного интервала. Ошибка публикации ответ `CreateCommand` не меняет.
 * Поток живёт не дольше `ROUTER_WATCH_MAX_DURATION` и закрывается статусом `OK` (так же при остановке экземпляра); роутер
   подключается заново **с новой подписью**. Сверх `ROUTER_WATCH_MAX_STREAMS` — `RESOURCE_EXHAUSTED`, роутер возвращается к опросу.
+* Роутер, умерший без закрытия соединения (питание, сеть), и клиент, который не читает поток, не держат его до срока жизни:
+  первого обнаруживает проверка живости сервера (`ROUTER_GRPC_KEEPALIVE_*`), второго — срок отправки `ROUTER_WATCH_SEND_TIMEOUT`.
+  До обнаружения (не дольше `ROUTER_GRPC_KEEPALIVE_TIME` + `ROUTER_GRPC_KEEPALIVE_TIMEOUT`, 40 с на стенде) выдача может отдать
+  команду мёртвому потоку: она останется `SENT` и станет `FAILED (TIMEOUT)`, как при обрыве.
 * Команда, выданная потоку и не доставленная из-за обрыва, остаётся `SENT`: нет ответа за `ROUTER_COMMAND_SENT_TIMEOUT` — FAILED
   (`TIMEOUT`) и оповещение, как у опроса. Отдельного подтверждения доставки нет, итог — `ReportResult`.
 
@@ -1964,8 +1968,22 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 | `ROUTER_WATCH_FALLBACK_INTERVAL` | `5s` | резервная проверка базы без сигнала (строго меньше срока жизни потока) |
 | `ROUTER_WATCH_MAX_DURATION` | `10m` | предельное время жизни потока |
 | `ROUTER_WATCH_MAX_STREAMS` | `10000` | предел открытых потоков на экземпляр |
+| `ROUTER_WATCH_SEND_TIMEOUT` | `5s` | срок отправки одной команды в поток (меньше срока жизни потока): клиент жив, но не читает — поток закрывается статусом `DEADLINE_EXCEEDED`, место освобождается |
+| `ROUTER_GRPC_KEEPALIVE_TIME`, `ROUTER_GRPC_KEEPALIVE_TIMEOUT` | `30s`, `10s` | проверка живости клиента сервером: PING раз в `TIME`, нет ответа за `TIMEOUT` — соединение закрыто, поток и место под него освобождены (в сумме меньше срока жизни потока) |
 | `EMULATOR_MODE` | `poll` | `watch` — флот эмулятора получает команды потоком |
 | `EMULATOR_WATCH_STREAM_TIMEOUT` | `11m` | срок одного потока у эмулятора, больше `ROUTER_WATCH_MAX_DURATION`; сервер молчит — поток прерывается, роутер опрашивает и снова пробует поток |
+
+**Ограничения потоковой выдачи (не проверялись и не доработаны; необязательная часть):**
+
+* Нет разброса. Срок жизни потока и резервная проверка не размазаны по времени: после перезапуска экземпляра или деплоя роутеры
+  возвращаются почти одновременно, дальше резерв и переподключения идут синхронными волнами (каждое подключение — проверка подписи
+  в Redis и один `IssueNext`). Под нагрузкой это не измерялось; у опроса разброс есть (`StartJitter` эмулятора).
+* Резервная проверка не использует негативный кэш: при `ROUTER_WATCH_MAX_STREAMS` потоках и интервале 5 с это до 2000 запросов/с к
+  PostgreSQL на 10 000 потоков (расчёт; измерено на 1000 роутеров — `docs/load/router-manager-load.md`, разделы 5 и 6).
+* Метрики потока (`router_manager_watch_streams`, `router_manager_watch_deliveries_total`) на панели Grafana `router-manager` не
+  выведены, оповещения на недоступность подписки Pub/Sub нет: рост резерва виден только в метриках напрямую.
+* Не проверялись: смена мастера Redis через Sentinel для потока (проверена пауза Redis); резервная проверка при интервале не
+  меньше `ROUTER_NEG_CACHE_TTL` отдельным прогоном (в отчёте нагрузки это расчёт).
 
 Метрики: `router_manager_watch_streams` (открытые потоки), `router_manager_watch_deliveries_total{trigger}` (`initial` — при
 открытии потока, `notify` — по сигналу, `fallback` — по резервной проверке), `router_manager_cache_errors_total{op="wake"}` (сигнал не

@@ -288,6 +288,10 @@ func TestWatchStreamEndsWithOKAtMaxDuration(t *testing.T) {
 	inst := startInstance(t, instanceOpts{env: map[string]string{
 		"ROUTER_WATCH_FALLBACK_INTERVAL": "300ms",
 		"ROUTER_WATCH_MAX_DURATION":      "1s",
+		// срок отправки и проверка живости короче срока жизни потока (проверка конфигурации)
+		"ROUTER_WATCH_SEND_TIMEOUT":     "300ms",
+		"ROUTER_GRPC_KEEPALIVE_TIME":    "300ms",
+		"ROUTER_GRPC_KEEPALIVE_TIMEOUT": "300ms",
 	}})
 	w := openWatchStream(t, inst.Addr(), p6cRouterID("w88e"))
 	waitStreams(t, inst, 1)

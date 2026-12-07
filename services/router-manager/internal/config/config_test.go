@@ -38,6 +38,9 @@ func validEnv() map[string]string {
 		"ROUTER_WATCH_FALLBACK_INTERVAL":  "5s",
 		"ROUTER_WATCH_MAX_DURATION":       "10m",
 		"ROUTER_WATCH_MAX_STREAMS":        "10000",
+		"ROUTER_WATCH_SEND_TIMEOUT":       "5s",
+		"ROUTER_GRPC_KEEPALIVE_TIME":      "30s",
+		"ROUTER_GRPC_KEEPALIVE_TIMEOUT":   "10s",
 		"ROUTER_NEG_CACHE_TTL":            "15s",
 		"ROUTER_GEN_TTL":                  "1h",
 		"ROUTER_REQUEST_TIMEOUT":          "2s",
@@ -432,7 +435,8 @@ func TestLoad_WatchSettings(t *testing.T) {
 }
 
 func TestLoad_WatchVariablesAreRequired(t *testing.T) {
-	for _, name := range []string{"ROUTER_WATCH_FALLBACK_INTERVAL", "ROUTER_WATCH_MAX_DURATION", "ROUTER_WATCH_MAX_STREAMS"} {
+	for _, name := range []string{"ROUTER_WATCH_FALLBACK_INTERVAL", "ROUTER_WATCH_MAX_DURATION", "ROUTER_WATCH_MAX_STREAMS",
+		"ROUTER_WATCH_SEND_TIMEOUT", "ROUTER_GRPC_KEEPALIVE_TIME", "ROUTER_GRPC_KEEPALIVE_TIMEOUT"} {
 		t.Run(name, func(t *testing.T) {
 			env := validEnv()
 			delete(env, name)
@@ -471,6 +475,35 @@ func TestLoad_WatchFallbackMustBeShorterThanMaxDuration(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "ROUTER_WATCH_FALLBACK_INTERVAL") || !strings.Contains(err.Error(), "ROUTER_WATCH_MAX_DURATION") {
 				t.Fatalf("текст ошибки должен называть обе переменные: %v", err)
+			}
+		})
+	}
+}
+
+// Срок отправки в поток и проверка живости клиента: значения из окружения, положительные, и мёртвый клиент обнаруживается
+// раньше, чем истекает срок жизни потока.
+func TestLoad_WatchLivenessSettings(t *testing.T) {
+	cfg, err := loadWith(t, validEnv())
+	if err != nil {
+		t.Fatalf("Load() ошибка: %v", err)
+	}
+	if cfg.Watch.SendTimeout != 5*time.Second || cfg.KeepaliveTime != 30*time.Second || cfg.KeepaliveTimeout != 10*time.Second {
+		t.Fatalf("send %v, keepalive %v / %v; want 5s, 30s / 10s", cfg.Watch.SendTimeout, cfg.KeepaliveTime, cfg.KeepaliveTimeout)
+	}
+	bad := []struct{ name, value string }{
+		{"ROUTER_WATCH_SEND_TIMEOUT", "0s"},
+		{"ROUTER_WATCH_SEND_TIMEOUT", "fast"},
+		{"ROUTER_WATCH_SEND_TIMEOUT", "10m"}, // не меньше срока жизни потока
+		{"ROUTER_GRPC_KEEPALIVE_TIME", "0s"},
+		{"ROUTER_GRPC_KEEPALIVE_TIME", "10m"}, // с таймаутом не укладывается в срок жизни потока
+		{"ROUTER_GRPC_KEEPALIVE_TIMEOUT", "-1s"},
+		{"ROUTER_GRPC_KEEPALIVE_TIMEOUT", "soon"},
+	}
+	for _, b := range bad {
+		t.Run(b.name+"="+b.value, func(t *testing.T) {
+			_, err := loadWith(t, withEnv(map[string]string{b.name: b.value}))
+			if err == nil || !strings.Contains(err.Error(), b.name) {
+				t.Fatalf("%s=%s: err = %v, want отказ с именем переменной", b.name, b.value, err)
 			}
 		})
 	}

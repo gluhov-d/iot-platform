@@ -28,6 +28,8 @@ type agentHandler struct {
 	wtel        WatchTelemetry
 	maxStreams  int64
 	maxDuration time.Duration
+	// sendTimeout — срок отправки одной команды в поток (ROUTER_WATCH_SEND_TIMEOUT); 0 — без срока (тесты).
+	sendTimeout time.Duration
 	streams     atomic.Int64
 	// stopping отменяется в начале остановки сервера: потоки завершаются статусом OK.
 	stopping context.Context
@@ -102,6 +104,29 @@ func (h *agentHandler) ReportResult(ctx context.Context, req *routerv1.ReportRes
 	return &routerv1.ReportResultResponse{Status: statusOut(cmd.Status), Applied: applied}, nil
 }
 
+// errSendTimeout — клиент не принял команду за ROUTER_WATCH_SEND_TIMEOUT.
+var errSendTimeout = status.Error(codes.DeadlineExceeded, "stream send timeout")
+
+// sendWithTimeout отправляет команду в поток не дольше sendTimeout. Клиент жив, но не читает (окно потока управления
+// заполнено) — Send блокируется без ограничения, и поток вместе с местом под него держится до срока жизни, а выдача
+// продолжает забирать команды роутера. По истечении срока обработчик возвращает ошибку: поток закрывается, заблокированная
+// отправка освобождается, место свободно.
+func (h *agentHandler) sendWithTimeout(stream grpc.ServerStreamingServer[routerv1.WatchCommandsResponse], resp *routerv1.WatchCommandsResponse) error {
+	if h.sendTimeout <= 0 {
+		return stream.Send(resp)
+	}
+	done := make(chan error, 1)
+	go func() { done <- stream.Send(resp) }()
+	timer := time.NewTimer(h.sendTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errSendTimeout
+	}
+}
+
 // WatchCommands — серверный поток команд роутера рядом с PollCommand (ADR-0028). Подпись проверена при открытии
 // потоковым перехватчиком. Поток живёт не дольше ROUTER_WATCH_MAX_DURATION и завершается статусом OK: роутер
 // подключается заново с новой подписью. Сверх ROUTER_WATCH_MAX_STREAMS — RESOURCE_EXHAUSTED: роутер возвращается к опросу.
@@ -131,7 +156,7 @@ func (h *agentHandler) WatchCommands(_ *routerv1.WatchCommandsRequest, stream gr
 	}
 	var sendErr error
 	err = h.watch.Watch(wctx, rid, func(cmd model.Command) error {
-		if e := stream.Send(&routerv1.WatchCommandsResponse{Command: routerCommandOut(cmd)}); e != nil {
+		if e := h.sendWithTimeout(stream, &routerv1.WatchCommandsResponse{Command: routerCommandOut(cmd)}); e != nil {
 			sendErr = e
 			return e
 		}

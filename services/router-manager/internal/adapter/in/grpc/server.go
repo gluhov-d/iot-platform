@@ -43,6 +43,9 @@ type Options struct {
 	WatchTelemetry       WatchTelemetry
 	WatchMaxStreams      int           // ROUTER_WATCH_MAX_STREAMS
 	WatchMaxDuration     time.Duration // ROUTER_WATCH_MAX_DURATION
+	WatchSendTimeout     time.Duration // ROUTER_WATCH_SEND_TIMEOUT
+	KeepaliveTime        time.Duration // ROUTER_GRPC_KEEPALIVE_TIME
+	KeepaliveTimeout     time.Duration // ROUTER_GRPC_KEEPALIVE_TIMEOUT
 	Telemetry            Telemetry
 	RequestTimeout       time.Duration
 	MaxConcurrentStreams uint32
@@ -88,7 +91,14 @@ func NewServer(o Options) *Server {
 		streamChain = append(streamChain, countAuthStream(ic, tel))
 	}
 
+	// Проверка живости клиента: соединение, которое умерло без FIN (питание, сеть), закрывается сервером, а не держит
+	// поток и место под него до таймаута TCP. Значения не заданы — проверка выключена (тесты без потоков).
+	kp := keepalive.ServerParameters{}
+	if o.KeepaliveTime > 0 {
+		kp = keepalive.ServerParameters{Time: o.KeepaliveTime, Timeout: o.KeepaliveTimeout}
+	}
 	srv := grpc.NewServer(
+		grpc.KeepaliveParams(kp),
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.ChainUnaryInterceptor(chain...),
 		grpc.ChainStreamInterceptor(streamChain...),
@@ -106,7 +116,7 @@ func NewServer(o Options) *Server {
 	}
 	routerv1.RegisterRouterAgentServiceServer(srv, &agentHandler{
 		svc: o.Agent, logger: logger,
-		watch: o.Watch, wtel: wtel, maxStreams: int64(o.WatchMaxStreams), maxDuration: o.WatchMaxDuration,
+		watch: o.Watch, wtel: wtel, maxStreams: int64(o.WatchMaxStreams), maxDuration: o.WatchMaxDuration, sendTimeout: o.WatchSendTimeout,
 		stopping: streamsCtx,
 	})
 	if o.Reflection {

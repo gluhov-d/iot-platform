@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -399,4 +401,113 @@ func TestWatchCommandsEndWithOKWhenServerShutsDown(t *testing.T) {
 	if d := time.Since(begin); d > 3*time.Second {
 		t.Fatalf("остановка заняла %v: сервер ждал срока жизни потока", d)
 	}
+}
+
+// blackholeConn — соединение клиента, которое «умирает» без закрытия (питание, сеть): после kill ничего не читает и не
+// отвечает, запись молча теряется; ни FIN, ни RST серверу не приходит.
+type blackholeConn struct {
+	net.Conn
+	dead   atomic.Bool
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newBlackholeConn(c net.Conn) *blackholeConn {
+	return &blackholeConn{Conn: c, closed: make(chan struct{})}
+}
+
+func (b *blackholeConn) Read(p []byte) (int, error) {
+	if b.dead.Load() {
+		<-b.closed
+		return 0, net.ErrClosed
+	}
+	return b.Conn.Read(p)
+}
+
+func (b *blackholeConn) Write(p []byte) (int, error) {
+	if b.dead.Load() {
+		return len(p), nil
+	}
+	return b.Conn.Write(p)
+}
+
+func (b *blackholeConn) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return b.Conn.Close()
+}
+
+// Клиент жив, но не читает поток: отправка блокируется потоком управления. Сервер не ждёт вечно — закрывает поток по сроку
+// отправки и освобождает место (иначе до ROUTER_WATCH_MAX_DURATION он держит место и забирает команды роутера).
+func TestWatchCommandsClosesStreamWhenClientDoesNotRead(t *testing.T) {
+	gauge := &fakeGauge{}
+	ended := make(chan error, 1)
+	h := start(t, startOpts{
+		agent:       &fakeAgent{},
+		watchGauge:  gauge,
+		sendTimeout: 300 * time.Millisecond,
+		watch: &fakeWatcher{watch: func(ctx context.Context, rid string, send func(model.Command) error) error {
+			for {
+				if err := send(model.Command{ID: cmdID, RouterID: rid, Type: model.TypeReboot, Status: model.StatusSent}); err != nil {
+					ended <- err
+					return err
+				}
+			}
+		}},
+		dial: signedStreams(t),
+	})
+	_, _ = openWatch(t, h) // Recv не вызывается: окно потока управления заполняется
+
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("отправка в поток не прервана по сроку ROUTER_WATCH_SEND_TIMEOUT за 10 с: клиент не читает")
+	}
+	eventually(t, "место под поток освобождено", func() bool { return gauge.closed.Load() == 1 })
+}
+
+// Клиент умер без закрытия соединения: сервер обнаруживает это проверкой живости (keepalive) и закрывает поток, не ожидая
+// срока жизни потока и таймаута TCP.
+func TestWatchCommandsClosesStreamWhenClientDiesWithoutClosingConnection(t *testing.T) {
+	gauge := &fakeGauge{}
+	var conn *blackholeConn
+	delivered := make(chan struct{})
+	h := start(t, startOpts{
+		agent:            &fakeAgent{},
+		watchGauge:       gauge,
+		keepaliveTime:    time.Second,
+		keepaliveTimeout: time.Second,
+		wrapConn: func(c net.Conn) net.Conn {
+			conn = newBlackholeConn(c)
+			return conn
+		},
+		watch: &fakeWatcher{watch: func(ctx context.Context, rid string, send func(model.Command) error) error {
+			if err := send(model.Command{ID: cmdID, RouterID: rid, Type: model.TypeReboot, Status: model.StatusSent}); err != nil {
+				return err
+			}
+			close(delivered)
+			<-ctx.Done()
+			return nil
+		}},
+		dial: signedStreams(t),
+	})
+	st, _ := openWatch(t, h)
+	if _, err := st.Recv(); err != nil {
+		t.Fatalf("Recv: %v", err)
+	}
+	<-delivered
+	conn.dead.Store(true) // клиент пропал: сервер ничего не получает и не получает ответа на проверку живости
+
+	eventually10(t, "поток закрыт сервером после потери клиента", func() bool { return gauge.closed.Load() == 1 })
+}
+
+func eventually10(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("не дождались: %s", what)
 }

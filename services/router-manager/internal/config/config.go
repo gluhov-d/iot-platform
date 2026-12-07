@@ -22,7 +22,9 @@ type Config struct {
 	// PprofEnabled — ROUTER_PPROF_ENABLED: /debug/pprof/ на порту метрик (FR-027, только для нагрузочной проверки).
 	PprofEnabled         bool
 	MaxConcurrentStreams uint32
-	ShutdownTimeout      time.Duration
+	// KeepaliveTime, KeepaliveTimeout — ROUTER_GRPC_KEEPALIVE_TIME и ROUTER_GRPC_KEEPALIVE_TIMEOUT: проверка живости клиента.
+	KeepaliveTime, KeepaliveTimeout time.Duration
+	ShutdownTimeout                 time.Duration
 	// RequestTimeout — верхний срок обработки вызова; меньшее из него и срока клиента проходит до PostgreSQL и Redis.
 	RequestTimeout time.Duration
 	// CommandSentTimeout — срок ожидания ответа роутера после выдачи команды (проход зависших).
@@ -97,6 +99,8 @@ type Watch struct {
 	MaxDuration time.Duration
 	// MaxStreams — ROUTER_WATCH_MAX_STREAMS: предел открытых потоков на экземпляр.
 	MaxStreams int
+	// SendTimeout — ROUTER_WATCH_SEND_TIMEOUT: срок отправки одной команды в поток.
+	SendTimeout time.Duration
 }
 
 // Keycloak — проверка сервисного токена администратора (как device-service).
@@ -133,6 +137,8 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 	c.PprofEnabled = r.boolean("ROUTER_PPROF_ENABLED")
 	c.GRPCReflection = r.boolean("ROUTER_GRPC_REFLECTION")
 	c.MaxConcurrentStreams = uint32(r.integer("ROUTER_MAX_CONCURRENT_STREAMS"))
+	c.KeepaliveTime = r.duration("ROUTER_GRPC_KEEPALIVE_TIME")
+	c.KeepaliveTimeout = r.duration("ROUTER_GRPC_KEEPALIVE_TIMEOUT")
 	c.ShutdownTimeout = r.duration("ROUTER_SHUTDOWN_TIMEOUT")
 	c.RequestTimeout = r.duration("ROUTER_REQUEST_TIMEOUT")
 	c.CommandSentTimeout = r.duration("ROUTER_COMMAND_SENT_TIMEOUT")
@@ -175,6 +181,7 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 		FallbackInterval: r.duration("ROUTER_WATCH_FALLBACK_INTERVAL"),
 		MaxDuration:      r.duration("ROUTER_WATCH_MAX_DURATION"),
 		MaxStreams:       r.integer("ROUTER_WATCH_MAX_STREAMS"),
+		SendTimeout:      r.duration("ROUTER_WATCH_SEND_TIMEOUT"),
 	}
 	c.Keycloak = Keycloak{
 		IssuerURI:          r.absURL("KEYCLOAK_ISSUER_URI"),
@@ -217,6 +224,13 @@ func Load(lookup func(key string) (string, bool)) (Config, error) {
 	// Резервная проверка срабатывает чаще, чем живёт поток: иначе за время потока она не успела бы ни разу.
 	if c.Watch.FallbackInterval >= c.Watch.MaxDuration {
 		return Config{}, errors.New("config: ROUTER_WATCH_FALLBACK_INTERVAL должен быть меньше ROUTER_WATCH_MAX_DURATION")
+	}
+	// Клиент, который не читает поток или умер без закрытия соединения, обнаруживается раньше, чем истекает срок жизни потока.
+	if c.Watch.SendTimeout >= c.Watch.MaxDuration {
+		return Config{}, errors.New("config: ROUTER_WATCH_SEND_TIMEOUT должен быть меньше ROUTER_WATCH_MAX_DURATION")
+	}
+	if c.KeepaliveTime+c.KeepaliveTimeout >= c.Watch.MaxDuration {
+		return Config{}, errors.New("config: ROUTER_GRPC_KEEPALIVE_TIME + ROUTER_GRPC_KEEPALIVE_TIMEOUT должны быть меньше ROUTER_WATCH_MAX_DURATION")
 	}
 	if c.NegCache.TTL+c.RequestTimeout >= 20*time.Second {
 		return Config{}, errors.New("config: ROUTER_NEG_CACHE_TTL + ROUTER_REQUEST_TIMEOUT должны быть меньше 20 с")
