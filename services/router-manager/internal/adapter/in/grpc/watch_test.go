@@ -490,11 +490,23 @@ func TestWatchCommandsClosesStreamWhenClientDiesWithoutClosingConnection(t *test
 		}},
 		dial: signedStreams(t),
 	})
-	st, _ := openWatch(t, h)
-	if _, err := st.Recv(); err != nil {
-		t.Fatalf("Recv: %v", err)
+	st, cancelWatch := openWatch(t, h)
+	recvErr := make(chan error, 1)
+	go func() { _, err := st.Recv(); recvErr <- err }()
+	select {
+	case err := <-recvErr:
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		cancelWatch()
+		t.Fatal("первая команда в поток не пришла за 5 с")
 	}
-	<-delivered
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("обработчик не завершил отправку за 5 с")
+	}
 	conn.dead.Store(true) // клиент пропал: сервер ничего не получает и не получает ответа на проверку живости
 
 	eventually10(t, "поток закрыт сервером после потери клиента", func() bool { return gauge.closed.Load() == 1 })

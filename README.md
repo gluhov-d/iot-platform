@@ -1982,7 +1982,9 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
   PostgreSQL на 10 000 потоков (расчёт; измерено на 1000 роутеров — `docs/load/router-manager-load.md`, разделы 5 и 6).
 * Метрики потока (`router_manager_watch_streams`, `router_manager_watch_deliveries_total`) на панели Grafana `router-manager` не
   выведены, оповещения на недоступность подписки Pub/Sub нет: рост резерва виден только в метриках напрямую.
-* Не проверялись: смена мастера Redis через Sentinel для потока (проверена пауза Redis); резервная проверка при интервале не
+* Не проверялись на стенде: срок отправки и проверка живости клиента (`ROUTER_WATCH_SEND_TIMEOUT`, `ROUTER_GRPC_KEEPALIVE_*`) — только
+  unit-тестами на соединении в памяти, настоящая потеря клиента в сети не воспроизводилась; смена мастера Redis через Sentinel для потока
+  (проверена пауза Redis); резервная проверка при интервале не
   меньше `ROUTER_NEG_CACHE_TTL` отдельным прогоном (в отчёте нагрузки это расчёт).
 
 Метрики: `router_manager_watch_streams` (открытые потоки), `router_manager_watch_deliveries_total{trigger}` (`initial` — при

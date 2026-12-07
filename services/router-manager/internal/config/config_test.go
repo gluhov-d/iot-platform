@@ -497,6 +497,10 @@ func TestLoad_WatchLivenessSettings(t *testing.T) {
 		{"ROUTER_GRPC_KEEPALIVE_TIME", "0s"},
 		{"ROUTER_GRPC_KEEPALIVE_TIME", "10m"}, // с таймаутом не укладывается в срок жизни потока
 		{"ROUTER_GRPC_KEEPALIVE_TIMEOUT", "-1s"},
+		{"ROUTER_GRPC_KEEPALIVE_TIMEOUT", "0s"},
+		{"ROUTER_WATCH_SEND_TIMEOUT", ""},
+		{"ROUTER_GRPC_KEEPALIVE_TIME", ""},
+		{"ROUTER_GRPC_KEEPALIVE_TIMEOUT", ""},
 		{"ROUTER_GRPC_KEEPALIVE_TIMEOUT", "soon"},
 	}
 	for _, b := range bad {
@@ -506,5 +510,16 @@ func TestLoad_WatchLivenessSettings(t *testing.T) {
 				t.Fatalf("%s=%s: err = %v, want отказ с именем переменной", b.name, b.value, err)
 			}
 		})
+	}
+}
+
+// Порядок только по сумме: каждое значение меньше срока жизни потока, а вместе — нет.
+func TestLoad_WatchKeepaliveSumMustBeShorterThanMaxDuration(t *testing.T) {
+	_, err := loadWith(t, withEnv(map[string]string{
+		"ROUTER_GRPC_KEEPALIVE_TIME":    "9m",
+		"ROUTER_GRPC_KEEPALIVE_TIMEOUT": "2m",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "ROUTER_GRPC_KEEPALIVE_TIME") || !strings.Contains(err.Error(), "ROUTER_WATCH_MAX_DURATION") {
+		t.Fatalf("сумма 11m при сроке потока 10m: err = %v, want отказ с именами переменных", err)
 	}
 }
