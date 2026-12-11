@@ -264,8 +264,8 @@ device-collector-service, проект avros и изменения в приём
     совпадает).
 - [ ] Чтение карточки устройства (device-service) идёт с реплик: логическая база `devices_read` в Proxy
   (`infrastructure/config/shardingsphere/database-devices_read.yaml`) указывает только на реплики шардов; запись — только
-  на primary через базу `devices` (`database-devices.yaml`). Проверка: `make ds-quick-check` (данные видны в реплике за 5 с,
-  SC-001 в `specs/001-device-service/spec.md`), `make replication-status`.
+  на primary через базу `devices` (`database-devices.yaml`). Проверка: `make ds-quick-check` (данные видны в реплике за 5 с)
+  и `make replication-status`.
 - [ ] Для каждого шарда есть резервная копия: `make shard-backup` (`infrastructure/config/postgres/shard-backup.sh`)
   создаёт отдельную копию на шард (`shard_0.dump`, `shard_1.dump`) в `backups/<время>/` с `manifest.txt` (число строк,
   версия схемы, SHA-256, позиции группы `device-collector` по каждому разделу); копия снимается с реплики, сервисы не останавливаются.
@@ -353,9 +353,7 @@ device-collector-service, проект avros и изменения в приём
 
 # Управление устройствами (device-service)
 
-Критерии приёмки этой части — в [specs/001-device-service/spec.md](../specs/001-device-service/spec.md): разделы
-«Requirements» (у каждого требования — проверка), «Success Criteria» (SC-001…SC-004) и «Критерии приёмки (Definition of Done)». Дизайн готовится через
-Spec Kit, и критерии входят в spec.md; здесь они не повторяются, чтобы не было двух версий.
+Порядок запуска и проверки API — в [README, раздел 22](../README.md).
 
 Что эта часть меняет в уже сделанном (пункты секций выше правятся на месте вместе с кодом, задача T070):
 
@@ -385,9 +383,7 @@ Spec Kit, и критерии входят в spec.md; здесь они не п
 
 # Обработка ошибок и архив (failed-events-processor, MinIO)
 
-Критерии приёмки этой части — в [specs/002-failed-events/spec.md](../specs/002-failed-events/spec.md): разделы «Requirements»
-(у каждого требования — проверка), «Success Criteria» (SC-001…SC-005) и «Критерии приёмки (Definition of Done)». Дизайн готовится
-через Spec Kit, и критерии входят в spec.md; здесь они не повторяются, чтобы не было двух версий.
+Порядок запуска, обработка ошибок и проверки архива — в [README, раздел 23](../README.md).
 
 Что эта часть меняет в уже сделанном (пункты секций выше правятся на месте вместе с кодом, задача T074):
 
@@ -420,9 +416,7 @@ MinIO, оба сборщика), логи процессора в Loki, соде
 
 # Управление роутерами (router-manager)
 
-Критерии приёмки этой части — в [specs/003-router-manager/spec.md](../specs/003-router-manager/spec.md): разделы «Requirements»
-(у каждого требования — проверка), «Success Criteria» (SC-001…SC-005) и «Критерии приёмки (Definition of Done)»; здесь они не
-повторяются.
+Порядок запуска, проверки команд и сценарии отказа — в [README, раздел 24](../README.md).
 
 Что эта часть меняет в уже сделанном (пункты секций выше правятся на месте вместе с кодом, задача T041):
 

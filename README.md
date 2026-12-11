@@ -1468,8 +1468,8 @@ curl -s -i -X DELETE "$API/dev-42" -H "Authorization: Bearer $TOKEN"
 
 Необработанные сообщения обоих сборщиков идут в одну тему `failed-events`; **failed-events-processor** пишет каждую запись
 отдельным JSON-объектом в бакет `failed-events` MinIO. Через полгода объект находят по дню, сервису, коду ошибки,
-`traceId` и `deviceId`. В тот же MinIO складываются данные наблюдаемости (Mimir, Loki, Tempo) и копии баз. Спецификация и
-критерии приёмки — `specs/002-failed-events/spec.md`, решения — ADR-0013…0019, диаграммы —
+`traceId` и `deviceId`. В тот же MinIO складываются данные наблюдаемости (Mimir, Loki, Tempo) и копии баз.
+Критерии приёмки — в [Definition of Done](docs/definition-of-done.md), диаграммы —
 `diagrams/component-failed-events-processor.mmd`, `diagrams/fep-error-to-minio-sequence.mmd` (раздел 17).
 
 ### 23.1 Путь ошибки
@@ -1643,8 +1643,7 @@ mc cat local/failed-events/<ключ объекта>                            
 
 ### 23.8 Чем реализация отличается от иллюстративных примеров исходной постановки
 
-Примеры в постановке — иллюстрации, а не требования; каждое расхождение найдено прототипом и закрыто решением (подробности и
-номера проверок — `specs/002-failed-events/research.md`).
+Примеры в постановке — иллюстрации, а не требования. Ниже — расхождения, выявленные при проверке прототипов, и принятые решения.
 
 | Пример в постановке | Что в нём неверно | Как сделано |
 |---|---|---|
@@ -1891,17 +1890,15 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 
 ### 24.7 Ключевые решения
 
-| Решение | ADR |
-|---|---|
-| router-manager заменяет плановый Command Service; связи Camunda и Device Gateway с командами убраны | [0020](docs/adr/0020-router-manager-replaces-command-service.md) |
-| Роутер опрашивает унарным `PollCommand`; выдача — одним выражением `SKIP LOCKED`: команда выдаётся один раз при двух экземплярах | [0021](docs/adr/0021-command-issue-once.md) |
-| Негативный кэш с поколением роутера и сроком меньше двух интервалов опроса | [0022](docs/adr/0022-negative-cache-with-generation.md) |
-| Роутеры подписывают запросы HMAC с выведенным ключом; администратор — сервисный токен Keycloak; повтор подписи — `SET NX` в Redis, при его сбое — `router_auth_replay` в PostgreSQL; режим «резерв» общий для экземпляров — отметка в `router_auth_replay_mode` | [0023](docs/adr/0023-router-authentication-hmac.md) |
-| Контракт — проект `protos` с публикацией в Nexus; Go-код генерируется при сборке | [0024](docs/adr/0024-protos-project.md) |
-| Зависшие команды переводятся в FAILED вместе с событием в outbox; оповещение — правило Grafana по строке журнала `command_stuck`, которая пишется вне `LOG_LEVEL`, ошибка записи откатывает публикацию | [0025](docs/adr/0025-stuck-commands-and-alert.md) |
-| База `iot_commands` на общем PostgreSQL, своя роль, миграции — db-migrator (`IF NOT EXISTS`) | [0026](docs/adr/0026-router-manager-database.md) |
-| Создание идемпотентно по `request_id`; `created` и `ErrorInfo` (`COMMAND_NOT_CREATED` / `RESULT_UNKNOWN`) разрешают неизвестный результат повтором | [0027](docs/adr/0027-idempotent-create-command.md) |
-| Потоковая выдача `WatchCommands` рядом с опросом: подпись при открытии потока, выдача тем же `SKIP LOCKED`, сигнал Redis Pub/Sub и резервная проверка по таймеру | [0028](docs/adr/0028-watch-commands-stream.md) |
+* router-manager заменяет плановый Command Service; связи Camunda и Device Gateway с командами убраны.
+* Роутер опрашивает унарным `PollCommand`; выдача — одним выражением `SKIP LOCKED`: команда выдаётся один раз при двух экземплярах.
+* Негативный кэш использует поколение роутера и срок меньше двух интервалов опроса.
+* Роутеры подписывают запросы HMAC с выведенным ключом; администратор использует сервисный JWT. Повтор подписи проверяется через `SET NX` в Redis, при его сбое — через `router_auth_replay` в PostgreSQL; режим резерва хранится в `router_auth_replay_mode`.
+* Контракты `protos` публикуются в Nexus; Go-код генерируется при сборке.
+* Зависшие команды переходят в `FAILED` вместе с событием в outbox. Ошибка записи откатывает публикацию строки `command_stuck`, по которой Grafana формирует оповещение.
+* База `iot_commands` на общем PostgreSQL использует свою роль и миграции через db-migrator (`IF NOT EXISTS`).
+* `request_id` делает создание идемпотентным; `created` и `ErrorInfo` (`COMMAND_NOT_CREATED` / `RESULT_UNKNOWN`) различают исходы.
+* Поток `WatchCommands` проверяет подпись при открытии, получает сигнал Redis Pub/Sub и выполняет резервную проверку по таймеру.
 
 ### 24.8 Тесты
 
@@ -1941,8 +1938,8 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 
 ### 24.11 Потоковая выдача WatchCommands
 
-Серверный поток `WatchCommands` стоит рядом с `PollCommand` (необязательная часть, FR-027; решение — [ADR-0028](docs/adr/0028-watch-commands-stream.md),
-схема — `diagrams/rm-watch-commands-sequence.mmd`). Опрос остаётся: поток — вариант для роутеров, которым нужна малая задержка
+Серверный поток `WatchCommands` стоит рядом с `PollCommand` ([схема](diagrams/rm-watch-commands-sequence.mmd)).
+Опрос остаётся: поток — вариант для роутеров, которым нужна малая задержка
 выдачи, ценой открытого соединения на роутер. Метод входит в контракт protos 1.1.0 (совместимое добавление, `buf breaking` WIRE_JSON;
 публикация версии в Nexus — человеком).
 
