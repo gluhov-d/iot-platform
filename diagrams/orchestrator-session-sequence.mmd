@@ -1,0 +1,43 @@
+sequenceDiagram
+    actor U as Пользователь
+    participant O as api-orchestrator
+    participant R as Redis
+    participant K as Keycloak
+    participant D as device-service
+    participant E as event-service
+    U->>O: GET карточки с событиями, cookie
+    O->>R: Найти по хешу session ID и отпечатку
+    break Сессии нет, отпечаток не совпал либо Redis недоступен
+        O-->>U: 401 либо 503
+    end
+    R-->>O: Токены, поколение, TTL
+    opt Access истёк
+        O->>R: Захватить аренду refresh или дождаться нового поколения
+        O->>K: Refresh только у владельца аренды
+        O->>R: CAS существующей сессии по поколению
+        break Отзыв, отклонение refresh или сбой зависимости
+            O-->>U: 401 либо 503, сессию не воскрешать
+        end
+    end
+    O->>O: Проверить access и роль пользователя
+    break JWT или роль невалидны
+        O-->>U: 401 либо 403
+    end
+    opt Сервисные JWT не в кэше
+        O->>K: Client credentials для целевых audience
+        K-->>O: Сервисные JWT
+    end
+    O->>D: GET устройства, только сервисный JWT
+    break Обязательная карточка недоступна
+        O-->>U: 404 либо Problem Details
+    end
+    D-->>O: Карточка
+    O->>E: GET событий в оставшемся бюджете
+    alt События доступны
+        E-->>O: Страница, возможно пустая
+        O-->>U: 200, eventsStatus=AVAILABLE
+    else Временная недоступность событий
+        O-->>U: 200, eventsStatus=UNAVAILABLE и events=null
+    else Ошибка прав или контракта
+        O-->>U: Problem Details, без ложного успеха
+    end

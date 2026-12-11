@@ -1,0 +1,42 @@
+sequenceDiagram
+    actor U as Пользователь
+    participant O as api-orchestrator
+    participant A as Axon Server
+    participant D as device-service
+    participant C as device-collector-service
+    participant R as router-manager
+    participant E as event-service
+    participant K as Kafka
+    U->>O: POST agent-updates, роль, CSRF, Idempotency-Key
+    O->>A: Условно записать UpdateAccepted, operationId
+    alt Первый запуск
+        A-->>O: Подтверждение записи
+        O-->>U: 202 и Location
+    else Тот же ключ и тот же вход
+        A-->>O: Уже существующий operationId
+        O-->>U: 202 с тем же Location, без новой саги
+    else Другой вход по ключу или занятое устройство
+        O-->>U: 409
+    end
+    Note over O,A: Ниже фоновый процесс только для записанной операции
+    A-->>O: UpdateAccepted с trace context
+    O->>A: Условно записать начало SET
+    O->>D: Принять SET с постоянным stepId
+    D->>K: DeviceInfo по deviceId
+    K-->>D: Ack
+    D-->>O: 202
+    K-->>C: Применить и сохранить исход на primary
+    O->>D: Прочитать коррелированный результат шага
+    D-->>O: APPLIED, прежняя версия и routerId
+    O->>A: Записать исход SET и начало CREATE
+    O->>R: CreateCommand UPDATE_AGENT по request_id
+    R-->>O: Команда подтверждена, commandId
+    O->>A: Записать исход CREATE и начало EVENT
+    O->>E: POST AGENT_UPDATE_ACCEPTED, eventId=operationId
+    E->>K: DeviceEvent по deviceId
+    K-->>E: Ack, запись станет видна асинхронно
+    E-->>O: 202
+    O->>A: Записать SUCCEEDED, не ждать установки агента
+    U->>O: GET статуса по operationId
+    O->>A: Прочитать исход для инициатора
+    O-->>U: SUCCEEDED

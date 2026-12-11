@@ -1,0 +1,42 @@
+sequenceDiagram
+    participant O as Сага оркестратора
+    participant A as Axon Server
+    participant D as device-service
+    participant R as router-manager
+    participant E as event-service
+    Note over O,D: SET применён владельцем, прежняя версия известна
+    O->>A: Записать начало CREATE
+    O->>R: CreateCommand UPDATE_AGENT
+    alt CREATE доказанно отклонён
+        O->>A: Записать отказ, отменять нечего
+    else CREATE принят
+        R-->>O: commandId
+        O->>A: Записать исход CREATE и начало EVENT
+        O->>E: POST AGENT_UPDATE_ACCEPTED
+        break Исход неизвестен и чтением не разрешился
+            O->>A: MANUAL_REVIEW, без слепого повтора записи
+        end
+        break Событие принято или найдено по ключу
+            O->>A: SUCCEEDED, компенсация не нужна
+        end
+        E-->>O: Доказанный отказ EVENT
+        O->>A: Записать начало CANCEL
+        O->>R: CancelCommand, атомарно NEW → CANCELLED
+        break Уже выдана, отмена не подтверждена или не удалась
+            O->>A: MANUAL_REVIEW и алерт, версию не возвращать
+        end
+        R-->>O: CANCELLED, в том числе повторное подтверждение
+    else Исход CREATE неизвестен
+        break Сверить FindCommandByRequestId
+            O->>A: Если найдено — продолжить с EVENT<br/>иначе в дедлайн MANUAL_REVIEW
+        end
+    end
+    O->>A: Записать начало RESTORE
+    O->>D: RESTORE по стабильному stepId операции
+    D-->>O: 202 после Kafka ack
+    O->>D: Прочитать итог на primary через владельца API
+    alt RESTORE подтверждён
+        O->>A: ROLLED_BACK
+    else Отказ либо неразрешённый исход RESTORE
+        O->>A: MANUAL_REVIEW и алерт
+    end

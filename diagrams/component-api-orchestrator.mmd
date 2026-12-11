@@ -1,0 +1,26 @@
+flowchart LR
+    Browser["Браузер · HTTPS и cookie"]
+    subgraph O["api-orchestrator · WebFlux"]
+        Web["Входной адаптер · OpenAPI / Problem Details<br/>cookie, CSRF, роли, rate limit и дедлайн"]
+        Worker["Входной адаптер · обработчик событий Axon"]
+        subgraph Core["Домен · без Spring, Axon и DTO клиентов"]
+            U["Сценарии: вход, чтение, обновление"]
+            P["Порты: сессии, идентичность, устройства,<br/>события, команды и журнал операции"]
+            U --> P
+        end
+        A["Выходные адаптеры · WebClient, gRPC async,<br/>изолированные блокирующие клиенты"]
+        Store["Выходные адаптеры · Redis и Axon"]
+        Web --> U
+        Worker --> U
+        P --> A
+        P --> Store
+    end
+    Browser --> Web
+    A --> KC["Keycloak · login, refresh, logout,<br/>JWKS и client credentials"]
+    A --> DS["device-service · опубликованный HTTP client"]
+    A --> ES["event-service · опубликованный HTTP client"]
+    A --> RM["router-manager · опубликованные protos"]
+    Store --> RD[("Redis Sentinel · сессии и лимиты")]
+    Store --> AX[("Axon Server · журнал процесса")]
+    AX --> Worker
+    Worker --> PG[("PostgreSQL · позиция процессора")]
