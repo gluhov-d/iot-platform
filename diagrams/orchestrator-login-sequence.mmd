@@ -1,0 +1,26 @@
+sequenceDiagram
+    actor U as Пользователь
+    participant O as api-orchestrator
+    participant R as Redis
+    participant K as Keycloak
+    U->>O: POST session по HTTPS, Origin и логин/пароль
+    O->>O: Origin и валидация входа
+    break Невалидный вход или Origin
+        O-->>U: 400 или 403
+    end
+    O->>R: Общие лимиты по IP и аккаунту
+    break Лимит или Redis недоступен
+        O-->>U: 429 либо 503
+    end
+    O->>K: Direct Access Grant учебного клиента
+    break Учётные данные отклонены или Keycloak недоступен
+        O-->>U: 401 либо 503, без cookie
+    end
+    K-->>O: Access и refresh
+    O->>O: Проверить JWT, создать session ID, fingerprint и CSRF
+    O->>R: Сохранить зашифрованные токены и TTL
+    break Запись сессии не подтверждена
+        O-->>U: 503, без cookie
+    end
+    R-->>O: Запись подтверждена
+    O-->>U: 200, защищённая cookie и CSRF, без JWT

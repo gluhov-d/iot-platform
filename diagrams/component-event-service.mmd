@@ -1,0 +1,21 @@
+flowchart LR
+    O["api-orchestrator"]
+    KC["Keycloak JWKS"]
+    subgraph ES["event-service · Spring Boot MVC"]
+        S["JWT: issuer, audience, клиент и роль"]
+        API["REST · сгенерированный OpenAPI<br/>Problem Details"]
+        R["Чтение · период, лимит и курсор"]
+        W["Создание · неизменяемое событие"]
+        SQL["JDBC · параметры и лимиты чтения"]
+        P["Kafka producer · DeviceEvent<br/>202 только после ack"]
+        S --> API
+        API --> R --> SQL
+        API --> W --> P
+    end
+    O -->|"Сервисный JWT"| S
+    S -.-> KC
+    SQL --> CH[("ClickHouse · SELECT")]
+    P --> K[/"Kafka: events"/]
+    K --> C["events-collector-service"]
+    C -->|"Единственный писатель"| CH
+    P -.-> SR["Schema Registry · без авторегистрации"]

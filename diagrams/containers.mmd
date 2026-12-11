@@ -8,11 +8,10 @@ flowchart LR
     router["<b>Роутер</b><br/>Опрашивает команды, выполняет, сообщает результат;<br/>ключ выведен из мастер-ключа. На стенде —<br/>router-emulator (Go, профиль emulator)"]
     subgraph platform["IoT Platform"]
         subgraph apps["Прикладные сервисы · Spring Boot, Go"]
-            gateway["<b>API Gateway</b><br/><i>Spring Cloud Gateway</i><br/>Единая точка входа прикладного API:<br/>проверка пользовательского JWT, маршрутизация"]
-            orchestrator["<b>API Orchestrator</b><br/><i>Spring Boot</i><br/>Сценарии из нескольких шагов. К device-service<br/>ходит через device-service-client<br/>со своим сервисным токеном"]
+            orchestrator["<b>api-orchestrator</b><br/><i>Java 25, Spring WebFlux</i><br/>Единственный публичный пользовательский API.<br/>Серверная сессия, составные читающие запросы,<br/>сага обновления агента"]
             device_service["<b>device-service</b> ×2<br/><i>Spring Boot 4, OAuth2 Resource Server</i><br/>REST CRUD устройств, API First. Запись не хранит:<br/>DeviceInfo с operation в devices, 202 после ack.<br/>Чтение: Redis, промах — реплики через Proxy.<br/>Только сервисные токены, без состояния"]
-            router_manager["<b>router-manager</b> ×2<br/><i>Go 1.26, gRPC, pgx</i><br/>Команды роутерам: NEW → SENT → SUCCESS / FAILED.<br/>Администратор — сервисный JWT, роутер — подпись HMAC<br/>с телом и одноразовостью.<br/>Выдача ровно один раз (SKIP LOCKED), негативный кэш<br/>в Redis; SENT дольше срока → FAILED и оповещение"]
-            event_service["<b>Event Service</b><br/><i>Spring Boot</i><br/>Чтение телеметрии и событий для API"]
+            router_manager["<b>router-manager</b> ×2<br/><i>Go 1.26, gRPC, pgx</i><br/>NEW → SENT → SUCCESS / FAILED<br/>или NEW → CANCELLED до выдачи.<br/>Администратор — сервисный JWT,<br/>роутер — приватный контур с HMAC.<br/>Негативный кэш в Redis, оповещение по тайм-ауту"]
+            event_service["<b>event-service</b><br/><i>Java 25, Spring Boot</i><br/>REST: события из ClickHouse, запись через Kafka,<br/>202 после подтверждения брокера"]
             device_gateway["<b>Device Gateway</b><br/><i>Spring Boot, MQTT/HTTP adapter</i><br/>Протокольный шлюз устройств: принимает<br/>MQTT/HTTP, проверяет устройство, публикует<br/>в Kafka"]
             events_collector["<b>events-collector-service</b><br/><i>Spring Boot 4, Kafka consumer</i><br/>events -> ClickHouse (device_events с данными<br/>устройства + outbox); DeviceInfo в devices<br/>(operation = null) - только новое устройство<br/>или изменённые данные. После N попыток записи —<br/>FailedEvent в failed-events"]
             device_collector["<b>device-collector-service</b><br/><i>Spring Boot 4, Kafka consumer</i><br/>Единственный писатель реестра устройств:<br/>события роутера и команды CREATE / UPDATE /<br/>DELETE, идемпотентно; после COMMIT<br/>сбрасывает кэш устройства. Невалидное или<br/>недоступный шард — FailedEvent в failed-events"]
@@ -26,8 +25,8 @@ flowchart LR
         schema_registry["<b>Schema Registry</b><br/><i>Confluent</i><br/>Avro-схемы тем, FULL_TRANSITIVE.<br/>Схемы регистрирует только schema-register:<br/>у продюсеров auto.register.schemas=false"]
         avros["<b>avros</b><br/><i>Проект монорепозитория; одноразовые задачи Compose</i><br/>Все Avro-схемы платформы, 1.4.0: DeviceInfo.operation,<br/>FailedEvent. avros-publish: проверка FULL с Nexus и Schema<br/>Registry, публикация. schema-register: регистрация"]
         protos["<b>protos</b><br/><i>Проект монорепозитория; одноразовая задача protos-publish</i><br/>Все .proto платформы, 1.0.0: buf lint, buf breaking<br/>WIRE_JSON с последним релизом, публикация"]
-        nexus["<b>Nexus</b><br/><i>Sonatype Nexus 3, Maven</i><br/>avros, protos и device-service-client: выпущенная<br/>версия не перезаписывается, потребители<br/>подключают явную версию"]
-        startup["<b>Порядок старта (Docker Compose)</b><br/>Nexus → avros-publish → schema-register →<br/>db-migrator → Proxy; postgres → router-manager-db-init →<br/>db-migrator-router-manager; Nexus → protos-publish; MinIO → minio-init;<br/>Redis + Sentinel, Keycloak (импорт realm) → сервисы.<br/>Каждый шаг ждёт успешного завершения предыдущего"]
+        nexus["<b>Nexus</b><br/><i>Sonatype Nexus 3, Maven</i><br/>avros, protos и оба HTTP-клиента:<br/>явные версии, релизы не перезаписываются"]
+        startup["<b>Порядок старта (Docker Compose)</b><br/>Публикация контрактов — отдельно до сборки.<br/>Kafka и Schema Registry → schema-register;<br/>миграции → Proxy, ClickHouse init → event-service;<br/>Keycloak, Redis/Sentinel, Axon Server и TokenStore → оркестратор"]
         keycloak["<b>Keycloak</b><br/><i>Keycloak 26, realm iot-platform</i><br/>Realm из репозитория импортируется при старте:<br/>клиенты device-service (роли devices.read / write)<br/>и router-manager (commands.read / write),<br/>клиенты-потребители с сервисной учётной записью"]
         minio_init["<b>minio-init</b><br/><i>Одноразовая задача Compose, образ MinIO, /bin/sh</i><br/>Бакеты, учётки, политики и ILM при запуске стенда"]
         backup_runner["<b>backup-runner</b><br/><i>busybox crond, расписание BACKUP_SCHEDULE</i><br/>Копии PostgreSQL (pg_dump с реплик) и ClickHouse<br/>(BACKUP) в бакет backups, по префиксам"]
@@ -46,7 +45,7 @@ flowchart LR
         end
         clickhouse[("<b>ClickHouse</b><br/><i>Колоночная БД</i><br/>iot_platform: device_events, device_outbox<br/>(ReplacingMergeTree),<br/>device_publication_audit (MergeTree)")]
         minio[("<b>MinIO</b><br/><i>Object Storage, одна нода</i><br/>Бакеты failed-events, mimir-blocks, loki-chunks,<br/>tempo-traces, backups (префиксы postgres/, clickhouse/)")]
-        camunda["<b>Camunda</b><br/><i>BPM Engine</i><br/>Процессы API-оркестратора (план);<br/>команды роутерам — через router-manager"]
+        axon[("<b>Axon Server</b><br/>Журнал и состояние операции обновления агента<br/>Постоянный том")]
         subgraph obs["Наблюдаемость"]
             alloy["<b>Alloy</b><br/><i>Grafana Alloy</i><br/>Агент: читает логи контейнеров проекта<br/>через Docker API, принимает OTLP-трейсы,<br/>скрейпит метрики сервисов и экспортёров,<br/>remote write в Mimir"]
             mimir[("<b>Mimir</b><br/><i>Grafana Mimir 3.2.6, монолит</i><br/>Метрики (remote write от Alloy), blocks и ruler в MinIO")]
@@ -60,11 +59,11 @@ flowchart LR
     docker["<b>Docker Engine</b><br/>Логи контейнеров, метки Compose-проекта"]
 
     %% Вход инженера
-    engineer -- "Вход, пользовательский токен · OIDC" --> keycloak
-    engineer -- "Прикладной API с JWT · HTTPS/REST" --> gateway
-    gateway -- "Проверка JWT (JWKS) · OIDC" --> keycloak
-    gateway -- "Составные операции · REST" --> orchestrator
-    gateway -- "Запросы телеметрии · REST" --> event_service
+    engineer -- "Вход и прикладной API · HTTPS, session cookie" --> orchestrator
+    orchestrator -- "Сессии и общие лимиты · Redis" --> redis
+    orchestrator -- "Журнал операции, условная запись · Axon" --> axon
+    orchestrator -- "Позиция процессора Axon · JDBC" --> pg
+    orchestrator -- "События устройства и публикация аудита · REST, сервисный JWT" --> event_service
     %% T: приём телеметрии и реестр устройств
     device -- "T1. Телеметрия, состояние устройства · MQTT/HTTP" --> device_gateway
     device_gateway -- "T2. Устройство известно и активно? · Redis" --> redis
@@ -82,12 +81,12 @@ flowchart LR
     device_collector -- "Схемы Avro по ID · HTTP" --> schema_registry
     device_service -- "Схемы Avro по ID, без авторегистрации · HTTP" --> schema_registry
     failed_processor -- "Схемы Avro по ID, без авторегистрации · HTTP" --> schema_registry
-    event_service -- "Выборки телеметрии · HTTP/SQL" --> clickhouse
+    event_service -- "Страница или событие по ID · только SELECT" --> clickhouse
     %% A: управление устройствами (запись через Kafka)
-    orchestrator -- "A1. Сервисный токен · OAuth2 client credentials" --> keycloak
-    orchestrator -- "A2. POST / PUT / DELETE /api/v1/devices + JWT<br/>· REST (device-service-client)" --> device_service
+    orchestrator -- "A1. Вход, refresh/logout, JWKS и client credentials · OIDC" --> keycloak
+    orchestrator -- "A2. Команда изменения версии и проверка исхода · REST, JWT" --> device_service
     device_service -- "A3. Ключи JWKS (кэш, обновление по kid) · HTTP" --> keycloak
-    device_service -- "A4. DeviceInfo: operation, eventId, поля администратора;<br/>ключ deviceId, acks=all; 202 только после ack · Kafka, Avro" --> topic_device
+    device_service -- "A4. DeviceInfo: CRUD и желаемая версия агента,<br/>ключ deviceId, 202 только после ack · Kafka, Avro" --> topic_device
     device_collector -- "A5. После COMMIT: floor = version в device:floor:v1:{id},<br/>старые данные удалить (Lua) · Redis master, адрес от Sentinel" --> redis
     %% Q: чтение устройства (Cache-Aside)
     orchestrator -- "Q1. GET /api/v1/devices/{deviceId} + JWT<br/>· REST (device-service-client)" --> device_service
@@ -102,7 +101,7 @@ flowchart LR
     device_collector -. "B1. Сборка: avros 1.4.0, явная версия · Maven" .-> nexus
     failed_processor -. "B1. Сборка: avros 1.4.0, явная версия · Maven" .-> nexus
     device_service -. "B1. Сборка: avros 1.4.0; B3. публикация<br/>device-service-client (DTO + HTTP Service Client<br/>из OpenAPI) · Maven" .-> nexus
-    orchestrator -. "B4. Подключает device-service-client<br/>явной версии · Maven" .-> nexus
+    orchestrator -. "B4. device-service-client, event-service-client, protos · Maven" .-> nexus
     db_migrator -. "B2. Flyway migrate · JDBC" .-> shard0
     db_migrator -. "B2. Flyway migrate · JDBC" .-> shard1
     avros -. "B0. Проверка FULL с зарегистрированными<br/>версиями; после публикации - регистрация · HTTP" .-> schema_registry
@@ -129,12 +128,12 @@ flowchart LR
     loki -. "S5. Chunks и индекс · S3 API" .-> minio
     tempo -. "S6. Блоки трейсов · S3 API" .-> minio
     %% C: команды роутерам (router-manager, ADR-0020)
-    orchestrator -- "C1. CreateCommand / GetCommand + сервисный JWT · gRPC" --> router_manager
-    router -- "C2. PollCommand / ReportResult, подпись HMAC · gRPC (HTTP/2)" --> router_manager
+    orchestrator -- "C1. Create, Find, Cancel + сервисный JWT · gRPC" --> router_manager
+    router -- "C2. Poll, Watch и ReportResult · приватный gRPC с HMAC" --> router_manager
     router_manager -- "C3. «Нет команды» и поколение роутера (Lua) · Redis master" --> redis
     router_manager -- "C4. Выдача SKIP LOCKED, статусы, зависшие + outbox событий,<br/>резерв одноразовости подписи · pgx" --> pg
     router_manager -. "C5. Ключи JWKS (кэш, обновление по kid) · HTTP" .-> keycloak
-    camunda -- "Состояние процессов · JDBC" --> pg
+    event_service -- "DeviceEvent, acks=all · Kafka, Avro" --> topic_events
     %% M: метрики (Alloy собирает и отправляет в Mimir; экспортёры скрейпит Alloy)
     alloy -. "M1. /actuator/prometheus, все экземпляры (DNS Docker) · HTTP" .-> events_collector
     alloy -. "M1. /actuator/prometheus: devices_*, shard · HTTP" .-> device_collector
@@ -164,6 +163,12 @@ flowchart LR
     grafana -- "Запросы логов; правило RouterManagerCommandStuck<br/>(по экземпляру на command_id) · LogQL" --> loki
     grafana -- "Запросы трейсов · TraceQL" --> tempo
     engineer -- "Дашборды, логи, трейсы · Web UI" --> grafana
+    device_service -- "Исход шага по deviceId · журнал на primary через Proxy" --> proxy
+    event_service -. "JWT: проверка по JWKS" .-> keycloak
+    event_service -. "Версия DeviceEvent · Schema Registry" .-> schema_registry
+    event_service -. "Сборка: avros, DTO контракта event-service-client" .-> nexus
+    alloy -. "M1. RED/USE и сага · HTTP" .-> orchestrator
+    alloy -. "M1. RED/USE · HTTP" .-> event_service
 
     classDef person fill:#08427b,stroke:#052e56,color:#fff
     classDef container fill:#1168bd,stroke:#0b4884,color:#fff
@@ -174,11 +179,11 @@ flowchart LR
     classDef boundary fill:#ffffff,stroke:#8a8a8a,stroke-dasharray:6 4,color:#333
     class engineer person
     class device,router,docker external
-    class startup,gateway,orchestrator,event_service,device_gateway,events_collector,device_collector,schema_registry,avros,nexus,proxy,db_migrator,camunda,alloy,pg_exporter,kafka_exporter,grafana,keycloak container
-    class router_manager,protos newcontainer
+    class startup,device_gateway,events_collector,device_collector,schema_registry,avros,nexus,proxy,db_migrator,alloy,pg_exporter,kafka_exporter,grafana,keycloak,router_manager,protos container
+    class orchestrator,event_service newcontainer
     class device_service,sentinel,failed_processor,backup_runner,minio_init container
     class topic_events,topic_device,topic_failed queue
-    class shard0,shard1,replica0,replica1,pg,redis,clickhouse,minio,loki,tempo,mimir store
+    class shard0,shard1,replica0,replica1,pg,redis,clickhouse,minio,loki,tempo,mimir,axon store
     class platform,apps,kafka,registry,obs,redis_ha boundary
     %% Цвета маршрутов. Номер — порядок связи в файле (с 0): добавили связь — пересчитать linkStyle
     linkStyle 5,6,7,8,9,10,11,12,13,14,15 stroke:#1565C0,stroke-width:2px,color:#1565C0
@@ -188,6 +193,6 @@ flowchart LR
     linkStyle 62,63,64,65,66 stroke:#2E7D32,stroke-width:2px,color:#2E7D32
     linkStyle 53,54,55 stroke:#C62828,stroke-width:2px,color:#C62828
     linkStyle 56,57,58,59,60,61 stroke:#00695C,stroke-width:2px,color:#00695C
-    linkStyle 68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84 stroke:#EF6C00,stroke-width:2px,color:#EF6C00
+    linkStyle 68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,97,98 stroke:#EF6C00,stroke-width:2px,color:#EF6C00
     linkStyle 85,86 stroke:#6A1B9A,stroke-width:2px,color:#6A1B9A
     linkStyle 87,88 stroke:#00838F,stroke-width:2px,color:#00838F
