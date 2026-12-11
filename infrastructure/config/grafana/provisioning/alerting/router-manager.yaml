@@ -1,0 +1,82 @@
+apiVersion: 1
+
+# Оповещение о зависшей команде router-manager (FR-011, ADR-0025, research.md R18, R19).
+# Правило по Loki: на каждую команду со строкой события command_stuck — свой экземпляр оповещения с меткой command_id;
+# дубль строки той же команды (повторная публикация из outbox) второго экземпляра не даёт.
+# Доставка уведомлений заданием не требуется: экземпляр в состоянии Alerting виден в Grafana (Alerting) и в
+# /api/prometheus/grafana/api/v1/alerts. Политика для RouterManagerCommandStuck заглушена интервалом тишины «всегда»:
+# без него Grafana отправляет уведомление в grafana-default-email и пишет в журнал ошибку SMTP на каждую команду.
+# Ошибка в любом файле alerting отключает провижининг всех правил: файл проверен на Grafana 11.2.0 (R19).
+# Интервал группы — не меньше 10 с: при 5 с Grafana отвергает провижининг целиком (R18).
+# Провижининг политик заменяет дерево политик организации целиком: корень — стандартный получатель, как без файла.
+
+muteTimes:
+  - orgId: 1
+    name: router-manager-always
+    time_intervals:
+      - times:
+          - start_time: "00:00"
+            end_time: "24:00"
+
+policies:
+  - orgId: 1
+    receiver: grafana-default-email
+    group_by: ['grafana_folder', 'alertname']
+    routes:
+      - receiver: grafana-default-email
+        object_matchers:
+          - ['alertname', '=', 'RouterManagerCommandStuck']
+        group_by: ['command_id']
+        mute_time_intervals: [router-manager-always]
+
+groups:
+  - orgId: 1
+    name: router-manager-command-stuck
+    folder: IoT Platform
+    interval: 10s
+    rules:
+      - uid: router-manager-command-stuck
+        title: RouterManagerCommandStuck
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Команда {{ $labels.command_id }} зависла: выдана роутеру и без ответа дольше срока'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: loki
+            model:
+              refId: A
+              datasource:
+                type: loki
+                uid: loki
+              expr: 'sum by (command_id) (count_over_time({service="router-manager"} | json | event="command_stuck" [5m])) > 0'
+              queryType: instant
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [A]
+                  reducer:
+                    type: last
+                  type: query

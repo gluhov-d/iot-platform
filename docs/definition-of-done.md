@@ -283,7 +283,7 @@ device-collector-service, проект avros и изменения в приём
 
 - [ ] Порядок старта в Docker Compose: Nexus, Kafka и Schema Registry → сверка схем и публикация avros → регистрация схем → `db-migrator` →
   `shardingsphere-proxy` → сервисы. Redis (`redis` → `redis-replica` → `redis-sentinel-1..3`) и Keycloak (realm `iot-platform`
-  импортируется из репозитория) от шардов не зависят и входят в базовый стенд; `device-service` ждёт `keycloak`, `redis`,
+  импортируется из репозитория) от шардов не зависят и входят в базовый стенд; `postgres` (база `iot_commands` router-manager) тоже входит в базовый стенд, без профиля `platform`; `device-service` ждёт `keycloak`, `redis`,
   `redis-sentinel-1..3`, `shardingsphere-proxy` в состоянии `service_healthy`. Каждый шаг ждёт успешного завершения предыдущего (`service_completed_successfully` или
   `service_healthy`), а не запуска контейнера. Проверки:
   - `make up` на чистом стенде (после `make clean`) завершается успешно; одноразовые задачи — `Exited (0)`;
@@ -306,7 +306,7 @@ device-collector-service, проект avros и изменения в приём
   `shardingsphere-proxy`), шарды PostgreSQL и их реплики (`postgres-exporter` v0.20.1 на каждый, job `postgres-shards`;
   отставание реплики - `pg_replication_lag_seconds`, `pg_stat_replication_pg_wal_lsn_diff`), Kafka (job `kafka`).
   Все цели профиля `observability`, которые опрашивает Alloy, — `up` (`make obs-check`); платформенный экспортёр `postgres`
-  относится к профилю `platform`, MinIO и failed-events-processor (job `failed-events-processor`) входят в базовый стенд.
+  относится к профилю `platform`, MinIO и failed-events-processor (job `failed-events-processor`) входят в базовый стенд; цели `router-manager` (базовый стенд) и `router-emulator` (профиль `emulator`) тоже должны быть `up` (раздел router-manager).
 - [ ] Дашборды в Grafana: «events-collector-service», «device-collector-service», «device-service» (`device-service.json`), «failed-events-processor», «MinIO», «Proxy и шарды реестра устройств»
   (`device-shards`), «Kafka» — панели получают данные (все запросы дашбордов возвращают ряды при нагрузке).
 - [ ] Логи всех компонентов в Loki: по каждому контейнеру стенда находятся строки (`{container="iot-…"}`); в логах
@@ -432,7 +432,28 @@ MinIO, оба сборщика), логи процессора в Loki, соде
 - Сборка: проект `protos` (публикация в Nexus задачей `protos-publish`), строка `COPY protos/build.gradle.kts` в Dockerfile всех
   подпроектов Gradle.
 - Compose и Makefile: сервисы `router-manager` (два экземпляра), `router-emulator` (профиль `emulator`), цели `protos-*`, `rm-*`.
-- Redis платформы: ключи `router:cmd:none:v1:{routerId}` и `router:cmd:gen:v1:{routerId}`, `router:sig:v1:{routerId}:{sig}`.
+- Redis платформы: ключи `router:cmd:none:v1:{routerId}` и `router:cmd:gen:v1:{routerId}`, `router:sig:v1:{routerId}:{sig}`; канал Pub/Sub `router:cmd:wake:v1` (сообщение — `router_id`, потоковая выдача, ADR-0028).
 - Наблюдаемость: Alloy собирает метрики и логи `router-manager` и `router-emulator`; провижининг оповещений Grafana
   (`RouterManagerCommandStuck`) и панель router-manager.
 - Плановый Command Service на схемах заменён router-manager; связи Camunda и Device Gateway с командами убраны (ADR-0020).
+- Решения сессии 2026-11-30 (spec.md, Clarifications): резерв одноразовости подписи — одно выражение
+  `INSERT … ON CONFLICT (router_id, sig_hash) DO UPDATE … WHERE expires_at < now()`, роли `router_manager` выдан
+  `UPDATE` на `router_auth_replay` (миграция `V1__router_commands.sql`, ADR-0023, R23); оповещение без рассылки —
+  политика `RouterManagerCommandStuck` с интервалом тишины «всегда» (R19); провал подключения к PostgreSQL при создании —
+  «команда не создана» (`COMMAND_NOT_CREATED`, R24, ADR-0027).
+- Решения сессии 2026-12-03 (spec.md, ревью реализации): режим «резерв PostgreSQL» проверки одноразовости общий для
+  экземпляров — отметка в `router_auth_replay_mode` (миграция `V2__router_auth_replay_mode.sql`, `ROUTER_AUTH_MODE_POLL`,
+  ADR-0023, R27); строка `command_stuck` пишется вне `LOG_LEVEL`, ошибка записи откатывает публикацию (ADR-0025);
+  имя роли в миграциях — плейсхолдер Flyway из `ROUTER_MANAGER_DB_USER` (ADR-0026, R26); `.gitignore` не скрывает
+  `internal/adapter/out` (приёмка — на чистой копии ветки).
+- Решения сессии 2026-12-04 (spec.md, FR-027, необязательная часть шестого модуля): потоковая выдача `WatchCommands` рядом с
+  опросом — protos 1.1.0 (совместимое добавление), сигнал Redis Pub/Sub и резервная проверка `ROUTER_WATCH_FALLBACK_INTERVAL`,
+  пределы `ROUTER_WATCH_MAX_STREAMS`/`ROUTER_WATCH_MAX_DURATION` (ADR-0028, R28); `ROUTER_PPROF_ENABLED` (pprof только по
+  включению); пул объектов на подписи (`sync.Pool`); эмулятор `EMULATOR_MODE=poll|watch`, нагрузочная проверка `make rm-load`.
+  В `.env` стенда добавляются `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_*`, `EMULATOR_MODE`, `EMULATOR_WATCH_STREAM_TIMEOUT`, `ROUTER_WATCH_SEND_TIMEOUT`, `ROUTER_GRPC_KEEPALIVE_TIME`, `ROUTER_GRPC_KEEPALIVE_TIMEOUT` (значения — в `.env.example`).
+- Проверки: `make rm-test`, `make rm-coverage`, `make rm-it`, `make rm-quick-check` — порядок и требования в разделе 24 README;
+  потоковая выдача и нагрузочный прогон — разделы 24.11 и 24.12, результаты прогона — `docs/load/router-manager-load.md`
+  (числа стенда вносятся только после реального прогона).
+- Снимки стенда (раздел 24.10 README): панель router-manager при работающем эмуляторе —
+  `docs/screenshots/grafana-router-manager.png`; трасса опроса в Tempo — `docs/screenshots/tempo-trace-router-poll.png`;
+  сработавшее оповещение `RouterManagerCommandStuck` — `docs/screenshots/grafana-alert-router-manager-command-stuck.png`.

@@ -1,6 +1,6 @@
 # ADR-0027: Идемпотентное создание команды и неизвестный результат записи
 
-**Статус**: предложено, 2026-11-29 (по ревью дизайна). Спецификация — [specs/003-router-manager](../../specs/003-router-manager/spec.md).
+**Статус**: предложено, 2026-11-29 (по ревью дизайна); дополнено 2026-11-30: провал подключения (`*pgconn.ConnectError`) — тоже «точно не создана». Спецификация — [specs/003-router-manager](../../specs/003-router-manager/spec.md).
 
 ## Контекст
 
@@ -14,8 +14,8 @@
 - `request_id` обязателен (1–128 символов), пустой — `INVALID_ARGUMENT`: без него неизвестный результат нечем разрешить.
 - Ответ строится из записи: новая — `created = true`; повтор (`ON CONFLICT DO NOTHING` → `SELECT`) — `created = false` и
   текущий статус команды, в том числе SENT, SUCCESS или FAILED.
-- Ошибка записи классифицируется (research.md R24): `pgconn.SafeToRetry` (ошибка до отправки данных) или ошибка самого
-  PostgreSQL — команда точно не создана, `UNAVAILABLE` с `google.rpc.ErrorInfo` `COMMAND_NOT_CREATED`; иначе — `UNAVAILABLE`
+- Ошибка записи классифицируется (research.md R24): `pgconn.SafeToRetry` (ошибка до отправки данных), провал подключения
+  `*pgconn.ConnectError` (у него нет `SafeToRetry`, но запрос ещё не отправлен) или ошибка самого PostgreSQL — команда точно не создана, `UNAVAILABLE` с `google.rpc.ErrorInfo` `COMMAND_NOT_CREATED`; иначе — `UNAVAILABLE`
   или `DEADLINE_EXCEEDED` с `RESULT_UNKNOWN`. Клиент на `RESULT_UNKNOWN`, на любой код без `ErrorInfo` и на собственный
   истёкший срок повторяет вызов с прежним `request_id` и получает уже созданную команду или создаёт её.
 

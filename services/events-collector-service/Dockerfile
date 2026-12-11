@@ -13,6 +13,7 @@ WORKDIR /workspace
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle gradle
 # settings.gradle.kts подключает :avros - нужен только его build-файл, схемы сервису не нужны
+COPY protos/build.gradle.kts protos/
 COPY avros/build.gradle.kts avros/
 # Остальные модули сборки: для конфигурации Gradle нужны только их build-файлы
 COPY services/db-migrator/build.gradle.kts services/db-migrator/

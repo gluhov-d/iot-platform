@@ -1,4 +1,4 @@
-# IoT Platform — events-collector-service, device-collector-service, device-service и failed-events-processor
+# IoT Platform — events-collector-service, device-collector-service, device-service, failed-events-processor и router-manager
 
 Учебная микросервисная платформа сбора телеметрии IoT-устройств. Сервисы:
 
@@ -10,11 +10,15 @@
   в `devices` (202 после подтверждения Kafka), чтение — из Redis и реплик шардов; доступ — сервисные токены Keycloak;
 * **failed-events-processor** (FEP) — читает единую тему `failed-events` и пишет каждую ошибку одним JSON-объектом в MinIO
   (бакет `failed-events`); смещение подтверждается только после записи.
+* **router-manager** (RM) — команды роутерам: администратор создаёт команду по gRPC (сервисный токен Keycloak),
+  роутер сам забирает её опросом и сообщает результат; команды хранятся в PostgreSQL (база `iot_commands`),
+  негативный кэш опроса — в Redis, зависшие команды переводятся в FAILED и дают оповещение в Grafana (раздел 24).
 
 Где что искать: **порядок запуска** — раздел 10; **как проверить, на какой шард попал `deviceId`** — раздел 21;
 реестр устройств — раздел 19; API устройств (device-service) — раздел 22; шарды, Proxy, миграции, реплики и резервные
 копии — раздел 20; **ошибки, `failed-events` и архив в MinIO — раздел 23**; наблюдаемость и снимки экрана — раздел 16;
-диаграммы — раздел 17; критерии приёмки — `docs/definition-of-done.md`.
+диаграммы — раздел 17; **управление роутерами (команды, опрос, зависшие команды) — раздел 24**;
+критерии приёмки — `docs/definition-of-done.md`.
 
 ---
 
@@ -580,6 +584,7 @@ cp .env.example .env          # при необходимости поменяй
 # device-collector-service; keycloak, redis + redis-sentinel-1..3, redis-replica, device-service ×2 (раздел 22); minio, minio-init, failed-events-processor и backup-runner (раздел 23)
 docker compose -f infrastructure/docker-compose.yaml up -d
 
+# router-manager (раздел 24): postgres, router-manager-db-init, db-migrator-router-manager, protos-publish, router-manager ×2
 # со стеком наблюдаемости: + mimir, grafana, loki, tempo, alloy, kafka-exporter, postgres-exporter шардов и реплик
 docker compose -f infrastructure/docker-compose.yaml --profile observability up -d
 ```
@@ -981,7 +986,10 @@ kafka-exporter. Дашборд «IoT Platform — failed-events-processor» (`fa
   * `diagrams/fep-error-to-minio-sequence.mmd` — ошибка → `FailedEvent` → объект в MinIO (читаемая и нечитаемая запись,
     недоступные `failed-events`, Schema Registry и MinIO);
 * device-service (раздел 22): `diagrams/component-device-service.mmd`, `diagrams/ds-read-sequence.mmd`,
-  `diagrams/ds-write-sequence.mmd`, `diagrams/ds-cache-consistency-sequence.mmd`; PNG рядом с каждым `.mmd`.
+  `diagrams/ds-write-sequence.mmd`, `diagrams/ds-cache-consistency-sequence.mmd`; PNG рядом с каждым `.mmd`;
+* router-manager (раздел 24): `diagrams/component-router-manager.mmd`, `diagrams/rm-create-command-sequence.mmd`,
+  `diagrams/rm-poll-empty-sequence.mmd`, `diagrams/rm-poll-command-sequence.mmd`, `diagrams/rm-watch-commands-sequence.mmd`, `diagrams/rm-stuck-command-sequence.mmd`;
+  контекст и контейнеры (выше) дополнены router-manager и эмулятором роутеров.
 
 GitHub показывает `.mmd` сразу; в IntelliJ IDEA — плагин Mermaid; также можно вставить на https://mermaid.live.
 
@@ -1666,3 +1674,376 @@ mc cat local/failed-events/<ключ объекта>                            
 * Числа последнего прогона `check`: unit — 63, интеграционные — 10, покрытие строк — 97,3 %.
 * `./gradlew :services:failed-events-processor:check` — все тесты и порог покрытия 70 %; `make fep-quick-check` — проверка
   поднятого стенда.
+
+## 24. Управление роутерами (router-manager)
+
+Сервис команд роутерам. Администратор (сервисный токен Keycloak) создаёт команду — `REBOOT` или `UPDATE_AGENT` — по gRPC.
+Роутер сам забирает её опросом `PollCommand` (или держит серверный поток `WatchCommands`, раздел 24.11), выполняет и сообщает
+результат `ReportResult`. Команды хранятся в базе
+`iot_commands` на общем PostgreSQL (своя роль — имя из `ROUTER_MANAGER_DB_USER`, ADR-0026). Два экземпляра сервиса работают без общего
+состояния. Опрос без команды отвечает из негативного кэша в Redis платформы, без запроса в базу. Если роутер не ответил
+за `ROUTER_COMMAND_SENT_TIMEOUT` после выдачи, команда переводится в FAILED (`TIMEOUT`), и в Grafana срабатывает оповещение
+`RouterManagerCommandStuck` с её `command_id`. Сервис заменяет плановый Command Service (ADR-0020).
+
+Контракт — проект `protos` (`protos/proto/iotplatform/router/v1/router_manager.proto`), публикуется в Nexus с явной версией
+`PROTOS_VERSION`. Go-код сервиса и эмулятора генерируется при сборке и в Git не попадает (ADR-0024). Сервис и эмулятор — один
+Go-модуль `services/router-manager`, два образа.
+
+### 24.1 Схема
+
+* `diagrams/component-router-manager.mmd` — компоненты router-manager, PostgreSQL, Redis, Keycloak, Alloy;
+* `diagrams/rm-create-command-sequence.mmd` — создание команды: запись в базу, затем поколение и сброс «нет команды» в Redis;
+* `diagrams/rm-poll-empty-sequence.mmd` — опрос без команды: ответ из кэша, запроса в базу нет;
+* `diagrams/rm-poll-command-sequence.mmd` — выдача команды роутеру и его ответ;
+* `diagrams/rm-watch-commands-sequence.mmd` — потоковая выдача `WatchCommands`: открытие потока, сигнал Redis Pub/Sub, резервная проверка, срок жизни потока;
+* `diagrams/rm-stuck-command-sequence.mmd` — зависшая команда: FAILED (`TIMEOUT`), событие в журнал, оповещение;
+* `diagrams/context.mmd`, `diagrams/containers.mmd` — router-manager и эмулятор в платформе; PNG рядом с каждым `.mmd`.
+
+### 24.2 Запуск с нуля
+
+Нужны Docker (Compose v2) и памяти — как для базового стенда (раздел 10). Go собирается и тестируется в контейнере
+`golang:1.26.11-bookworm`, образы router-manager и эмулятора собираются локально.
+
+```bash
+cp .env.example .env              # заменить change_me_*, ROUTER_AUTH_KEYS и секреты клиентов Keycloak
+make nexus-up                     # Nexus нужен проверке protos: сверка с последним релизом в maven-releases
+make protos-check                 # buf lint и buf breaking, без публикации
+make up PROFILES=observability    # protos-up (публикация), базовый стенд и наблюдаемость
+make rm-emulator-up               # эмулятор роутеров, профиль emulator
+make rm-quick-check               # сквозная проверка (см. ниже)
+make obs-check                    # источники Grafana и запросы панелей
+```
+
+* **Публикация protos необратима.** `make up` вызывает `protos-up` сам: версия `PROTOS_VERSION` (`1.0.0`) уходит в Nexus один раз.
+  Повтор с тем же содержимым ничего не меняет; другое содержимое под той же версией отклоняется. Новые правки контракта —
+  только новой версией. До публикации проверьте `make protos-check`.
+* Что поднимает `make up` для этого сервиса: `postgres` (теперь без профиля `platform`), `router-manager-db-init` (база
+  `iot_commands`, роль `ROUTER_MANAGER_DB_USER`, пароль роли задаётся при каждом запуске), `db-migrator-router-manager` (миграции
+  `V1__router_commands.sql` и `V2__router_auth_replay_mode.sql` — отдельно от миграций шардов; имя роли в `GRANT` подставляется
+  из `ROUTER_MANAGER_DB_USER` через плейсхолдер Flyway `router_manager_role`, в SQL литерала нет), `protos-publish`, `router-manager` ×2 (порты хоста — из диапазона
+  `ROUTER_MANAGER_PORTS`; готовность — подкоманда `healthcheck`).
+* `make rm-emulator-up` — эмулятор (`router-emulator`); без него `rm-quick-check` не пройдёт.
+* Профиль `observability` добавляет Alloy (метрики и логи `router-manager`, `router-emulator`, трассы OTLP) и Grafana:
+  * панель — Grafana → Dashboards → «IoT Platform — router-manager» (uid `router-manager`);
+  * оповещение — Grafana → Alerting → Alert rules → папка «IoT Platform», правило `RouterManagerCommandStuck`: на каждую
+    зависшую команду свой экземпляр с меткой `command_id` в состоянии Alerting. Рассылки нет: политика с интервалом
+    тишины «всегда» (R19), ошибок отправки в журнале Grafana нет;
+  * трасса опроса — Grafana → Explore → Tempo, сервис `router-manager`: дерево gRPC-сервера, Redis и PostgreSQL.
+
+`make rm-quick-check` (`services/router-manager/scripts/quick-check.sh`) с хоста проверяет: оба экземпляра `healthy`; токен
+`router-manager-consumer`; команда роутеру эмулятора доходит до SUCCESS или FAILED (`ROUTER_FAILED`); команда молчащему роутеру
+выдана (SENT), затем переведена в FAILED (`TIMEOUT`); для неё есть экземпляр оповещения в API Grafana; вызов без токена даёт
+`Unauthenticated`.
+
+### 24.3 Вызовы gRPC (grpcurl)
+
+Примеры идут из сети `iot-net` образом `fullstorydev/grpcurl:v1.9.3`, как в `quick-check.sh`: внутри сети экземпляры
+адресуются `router-manager:9090`. С хоста порт экземпляра берётся командой (не числом; `--index 2` — второй экземпляр):
+
+```bash
+docker compose --env-file .env -f infrastructure/docker-compose.yaml port --index 1 router-manager 9090
+```
+
+Вызов метода из сети стенда (объявите один раз в shell; `ROUTER_GRPC_REFLECTION=true` на стенде, поэтому `rmgrpc list` работает):
+
+```bash
+rmgrpc() {
+  local method="$1"; shift
+  docker run --rm --network iot-net fullstorydev/grpcurl:v1.9.3 -plaintext "$@" router-manager:9090 "$method"
+}
+```
+
+Сервисный токен `router-manager-consumer` (client credentials; секрет читается из `.env` и не печатается; в переменных
+остаётся только в текущем shell):
+
+```bash
+export $(grep -E '^(KEYCLOAK_REALM|ROUTER_MANAGER_CONSUMER_SECRET)=' .env | xargs)
+KC_PORT=$(docker compose --env-file .env -f infrastructure/docker-compose.yaml port keycloak 8080 | sed 's/.*://')
+TOKEN=$(curl -s -K - <<CFG | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p'
+url = "http://localhost:${KC_PORT}/realms/${KEYCLOAK_REALM}/protocol/openid-connect/token"
+data = "grant_type=client_credentials"
+data = "client_id=router-manager-consumer"
+data-urlencode = "client_secret=${ROUTER_MANAGER_CONSUMER_SECRET}"
+CFG
+)
+AUTH=(-H "authorization: Bearer ${TOKEN}")
+```
+
+Методы роутера (`RouterAgentService`) принимают только подписанные запросы (ADR-0023). Подпись печатает эмулятор
+(`router-emulator sign`) с новым nonce, поэтому **каждый вызов подписывается заново**: повтор принятой подписи даёт
+`Unauthenticated`. Тело в `-d` должно совпадать с тем, что подписано. Демонстрационный роутер `demo-router-1` не входит
+во флот эмулятора, поэтому не мешает ему.
+
+```bash
+# CreateCommand (роль commands.write): REBOOT для demo-router-1; ответ — command и created = true
+CMD=$(rmgrpc iotplatform.router.v1.RouterAdminService/CreateCommand "${AUTH[@]}" \
+  -d '{"router_id":"demo-router-1","type":"COMMAND_TYPE_REBOOT","request_id":"demo-1"}' \
+  | sed -n 's/.*"commandId": *"\([^"]*\)".*/\1/p' | head -1)
+
+# GetCommand (роль commands.read): статус NEW
+rmgrpc iotplatform.router.v1.RouterAdminService/GetCommand "${AUTH[@]}" -d "{\"command_id\":\"${CMD}\"}"
+
+# PollCommand (подпись роутера demo-router-1): команда переходит в SENT, в ответе command и more_pending
+SIGN=()
+while IFS= read -r line; do SIGN+=(-H "$line"); done < <(
+  docker compose --env-file .env -f infrastructure/docker-compose.yaml --profile emulator \
+    run --rm -T --no-deps router-emulator sign demo-router-1 PollCommand < /dev/null \
+  | sed -n "s/^-H '\(.*\)'\$/\1/p")
+rmgrpc iotplatform.router.v1.RouterAgentService/PollCommand "${SIGN[@]}" -d '{}'
+
+# ReportResult (подпись роутера, новая подпись): исход SUCCESS; ответ — status SUCCESS и applied = true
+SIGN=()
+while IFS= read -r line; do SIGN+=(-H "$line"); done < <(
+  docker compose --env-file .env -f infrastructure/docker-compose.yaml --profile emulator \
+    run --rm -T --no-deps router-emulator sign demo-router-1 ReportResult "${CMD}" SUCCESS "reboot ok" < /dev/null \
+  | sed -n "s/^-H '\(.*\)'\$/\1/p")
+rmgrpc iotplatform.router.v1.RouterAgentService/ReportResult "${SIGN[@]}" \
+  -d "{\"command_id\":\"${CMD}\",\"outcome\":\"COMMAND_OUTCOME_SUCCESS\",\"message\":\"reboot ok\"}"
+
+# Администратор видит итог: SUCCESS, finished_at заполнен
+rmgrpc iotplatform.router.v1.RouterAdminService/GetCommand "${AUTH[@]}" -d "{\"command_id\":\"${CMD}\"}"
+
+# Без токена: Code: Unauthenticated
+rmgrpc iotplatform.router.v1.RouterAdminService/GetCommand -d "{\"command_id\":\"${CMD}\"}"
+```
+
+Повторный `CreateCommand` с тем же `request_id` вернёт ту же команду с её текущим статусом и `created = false`; вторая не создаётся.
+Ответ роутера на команду в статусе NEW даёт `FAILED_PRECONDITION`, на чужую или несуществующую команду — `NOT_FOUND`.
+
+### 24.4 Эмулятор роутеров
+
+Эмулятор (`cmd/router-emulator`, пакет `emulator`) — флот `EMULATOR_ROUTERS` роутеров с id `<EMULATOR_ROUTER_PREFIX><N>`,
+N от 1. Команды он получает по опросу (`EMULATOR_MODE=poll`) или потоком `WatchCommands` (`watch`), часть — отклоняет (`FAILED`),
+часть молчит (зависают в SENT). Доли считаются по
+командам: их сумма не больше 1 (проверка при старте). Значения стенда — из `.env.example`:
+
+| Переменная | Значение на стенде | Назначение |
+|---|---|---|
+| `EMULATOR_MODE` | `poll` | способ получения команд: `poll` — опрос, `watch` — поток `WatchCommands` (раздел 24.11); значения по умолчанию в коде нет |
+| `EMULATOR_ROUTERS` | `20` | число роутеров флота |
+| `EMULATOR_POLL_INTERVAL` | `10s` | период опроса; при `more_pending` опрос сразу |
+| `EMULATOR_EXEC_DELAY` | `2s` | время «выполнения» команды до ответа |
+| `EMULATOR_CALL_TIMEOUT` | `5s` | срок одного вызова `PollCommand` или `ReportResult`; сервер молчит — вызов прерывается, роутер опрашивает снова |
+| `EMULATOR_WATCH_STREAM_TIMEOUT` | `11m` | срок одного потока `WatchCommands` (режим `watch`), больше `ROUTER_WATCH_MAX_DURATION`; сервер молчит и поток не закрывает — поток прерывается, роутер опрашивает и снова пробует поток |
+| `EMULATOR_FAILURE_RATE` | `0.1` | доля команд, на которые роутер отвечает отказом (`ROUTER_FAILED`) |
+| `EMULATOR_SILENT_RATE` | `0.05` | доля команд, которые роутер получает и не подтверждает |
+| `EMULATOR_ROUTER_PREFIX` | `emu-router-` | префикс id роутеров флота |
+| `EMULATOR_TARGET` | `dns:///router-manager:9090` | адрес router-manager: DNS-имя по всем экземплярам, `round_robin` |
+| `EMULATOR_METRICS_PORT` | `8082` | порт метрик эмулятора внутри сети Compose (на хост не публикуется) |
+
+Изменить: поправить значение в `.env`, затем `make rm-emulator-up` — контейнер пересоздаётся с новым окружением. Подпись
+эмулятора использует `ROUTER_AUTH_KEYS` и `ROUTER_AUTH_CURRENT_KEY_ID`; `router-emulator sign` работает в том же образе
+(его собирает `make rm-emulator-up`).
+
+### 24.5 Переменные router-manager
+
+Значения — в `.env.example`; секреты здесь не приводятся. Секреты: `ROUTER_MANAGER_DB_PASSWORD`, `REDIS_PASSWORD`,
+`ROUTER_AUTH_KEYS`, `ROUTER_MANAGER_CONSUMER_SECRET`, `ROUTER_MANAGER_READER_SECRET`.
+
+| Переменная | Назначение |
+|---|---|
+| `ROUTER_MANAGER_IMAGE_TAG` | тег образов router-manager и router-emulator (не `latest`) |
+| `ROUTER_MANAGER_PORTS` | диапазон портов хоста для gRPC (по одному на экземпляр) |
+| `ROUTER_MANAGER_GRPC_PORT`, `ROUTER_MANAGER_METRICS_PORT` | порты внутри контейнера: gRPC и служебный HTTP (`/metrics`, `/health/*`) |
+| `ROUTER_MANAGER_DB_NAME`, `ROUTER_MANAGER_DB_USER`, `ROUTER_MANAGER_DB_PASSWORD` | база и роль; создаёт и обновляет `router-manager-db-init` |
+| `ROUTER_MANAGER_DB_URL` | адрес базы без учётки (JDBC-форма не нужна: pgx) |
+| `ROUTER_DB_MAX_CONNS`, `ROUTER_DB_CONNECT_TIMEOUT` | пул pgx и ожидание соединения |
+| `REDIS_SENTINEL_NODES`, `REDIS_SENTINEL_MASTER`, `REDIS_PASSWORD` | Redis платформы через Sentinel (переменные общие с Java-сервисами) |
+| `ROUTER_REDIS_TIMEOUT` | dial, read и write клиента Redis |
+| `ROUTER_NEG_CACHE_ENABLED`, `ROUTER_NEG_CACHE_TTL`, `ROUTER_GEN_TTL` | негативный кэш «команды нет» и поколение роутера (ADR-0022) |
+| `ROUTER_REQUEST_TIMEOUT` | верхний срок обработки вызова; `ROUTER_NEG_CACHE_TTL + ROUTER_REQUEST_TIMEOUT` должны быть меньше 20 с (проверка при старте) |
+| `ROUTER_COMMAND_SENT_TIMEOUT` | срок ожидания ответа роутера после выдачи; по истечении — FAILED (`TIMEOUT`) |
+| `ROUTER_STUCK_SCAN_INTERVAL`, `ROUTER_STUCK_SCAN_BATCH` | проход зависших команд: период и размер пачки |
+| `ROUTER_EVENT_PUBLISH_INTERVAL`, `ROUTER_EVENT_PUBLISH_BATCH` | публикация событий outbox в журнал (ADR-0025) |
+| `ROUTER_STATUS_SNAPSHOT_INTERVAL` | период снимка статусов команд для метрики |
+| `ROUTER_PPROF_ENABLED` | `true` включает `/debug/pprof/` на служебном порту; на обычном стенде `false` (нужен нагрузочной проверке, раздел 24.12); без значения сервис не стартует |
+| `ROUTER_WATCH_FALLBACK_INTERVAL`, `ROUTER_WATCH_MAX_DURATION`, `ROUTER_WATCH_MAX_STREAMS`, `ROUTER_WATCH_SEND_TIMEOUT`, `ROUTER_GRPC_KEEPALIVE_TIME`, `ROUTER_GRPC_KEEPALIVE_TIMEOUT` | поток `WatchCommands` (раздел 24.11): резервная проверка базы без сигнала, предельное время жизни потока, предел потоков на экземпляр; резерв строго меньше срока жизни потока, иначе сервис не стартует |
+| `ROUTER_AUTH_KEYS` | мастер-ключи подписи роутеров: `id:base64[,id:base64]` (секрет) |
+| `ROUTER_AUTH_CURRENT_KEY_ID` | идентификатор мастер-ключа, которым подписывает эмулятор |
+| `ROUTER_AUTH_MAX_SKEW` | окно времени подписи (±) |
+| `ROUTER_AUTH_REPLAY_TTL` | срок записи принятой подписи в Redis и в `router_auth_replay`; не меньше `2 × ROUTER_AUTH_MAX_SKEW` |
+| `ROUTER_AUTH_MODE_POLL` | период чтения общей отметки режима PostgreSQL (`router_auth_replay_mode`); `1,5 ×` значение должно быть меньше половины `ROUTER_REQUEST_TIMEOUT`, иначе сервис не стартует |
+| `KEYCLOAK_ISSUER_URI`, `KEYCLOAK_JWK_SET_URI`, `KEYCLOAK_JWK_READ_TIMEOUT`, `JWT_CLOCK_SKEW` | проверка сервисных токенов, как у device-service |
+| `KEYCLOAK_JWK_REFRESH_INTERVAL` | период обновления ключей подписи токенов (`1h`); без значения сервис не стартует |
+| `ROUTER_MANAGER_AUDIENCE` | аудитория токена администратора (`router-manager`) |
+| `ROUTER_MANAGER_CONSUMER_SECRET`, `ROUTER_MANAGER_READER_SECRET` | секреты клиентов realm `router-manager-consumer` и `router-manager-reader` (секреты) |
+| `ROUTER_GRPC_REFLECTION` | отражение gRPC для grpcurl (на стенде `true`) |
+| `ROUTER_MAX_CONCURRENT_STREAMS` | лимит потоков на соединение |
+| `ROUTER_SHUTDOWN_TIMEOUT` | срок `GracefulStop` при остановке по SIGTERM |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `LOG_LEVEL` | трассы OTLP в Alloy, имя сервиса в трассах, уровень журнала (строка `command_stuck` пишется вне `LOG_LEVEL`) |
+| `PROTOS_VERSION`, `PROTOS_IMAGE_TAG` | версия контракта protos для сборки и образ одноразовой публикации |
+
+Для эмулятора — раздел 24.4. `LOG_LEVEL` и остальные переменные платформы — в `.env.example` с комментариями.
+
+### 24.6 Цели make
+
+| Цель | Что делает | Требует |
+|---|---|---|
+| `make protos-check` | `buf lint` и `buf breaking` против последнего релиза protos; без публикации | `make nexus-up` |
+| `make protos-up` | публикация protos в Nexus одноразовой задачей; вызывается `make up` | Nexus; версия необратима |
+| `make rm-generate` | генерация `services/router-manager/internal/gen` из `protos-$(PROTOS_VERSION)` в Nexus | Nexus стенда, Docker |
+| `make rm-test` | `go test -race ./...` в контейнере `golang` | Docker; код генерируется сам, если `internal/gen` пуст |
+| `make rm-coverage` | покрытие строк пакетов домена, конфигурации, проверок и наблюдаемости, порог 70 % | Docker |
+| `make rm-it` | интеграционные тесты (тег `integration`, Testcontainers: PostgreSQL 16, Redis 8.6.7, Keycloak 26.0.8) | Docker с `/var/run/docker.sock`; образы стенда |
+| `make rm-emulator-up` | сборка и запуск эмулятора (профиль `emulator`) | работающий router-manager (`make up`) |
+| `make rm-quick-check` | `scripts/quick-check.sh`: проверка стенда (раздел 24.2) | `make up PROFILES=observability`, `make rm-emulator-up` |
+| `make rm-load` | `scripts/load-check.sh`: нагрузочная проверка (раздел 24.12) | **одноразовый** стенд со своим `COMPOSE_PROJECT_NAME`, `make up PROFILES=observability`, `make rm-emulator-up` |
+
+### 24.7 Ключевые решения
+
+| Решение | ADR |
+|---|---|
+| router-manager заменяет плановый Command Service; связи Camunda и Device Gateway с командами убраны | [0020](docs/adr/0020-router-manager-replaces-command-service.md) |
+| Роутер опрашивает унарным `PollCommand`; выдача — одним выражением `SKIP LOCKED`: команда выдаётся один раз при двух экземплярах | [0021](docs/adr/0021-command-issue-once.md) |
+| Негативный кэш с поколением роутера и сроком меньше двух интервалов опроса | [0022](docs/adr/0022-negative-cache-with-generation.md) |
+| Роутеры подписывают запросы HMAC с выведенным ключом; администратор — сервисный токен Keycloak; повтор подписи — `SET NX` в Redis, при его сбое — `router_auth_replay` в PostgreSQL; режим «резерв» общий для экземпляров — отметка в `router_auth_replay_mode` | [0023](docs/adr/0023-router-authentication-hmac.md) |
+| Контракт — проект `protos` с публикацией в Nexus; Go-код генерируется при сборке | [0024](docs/adr/0024-protos-project.md) |
+| Зависшие команды переводятся в FAILED вместе с событием в outbox; оповещение — правило Grafana по строке журнала `command_stuck`, которая пишется вне `LOG_LEVEL`, ошибка записи откатывает публикацию | [0025](docs/adr/0025-stuck-commands-and-alert.md) |
+| База `iot_commands` на общем PostgreSQL, своя роль, миграции — db-migrator (`IF NOT EXISTS`) | [0026](docs/adr/0026-router-manager-database.md) |
+| Создание идемпотентно по `request_id`; `created` и `ErrorInfo` (`COMMAND_NOT_CREATED` / `RESULT_UNKNOWN`) разрешают неизвестный результат повтором | [0027](docs/adr/0027-idempotent-create-command.md) |
+| Потоковая выдача `WatchCommands` рядом с опросом: подпись при открытии потока, выдача тем же `SKIP LOCKED`, сигнал Redis Pub/Sub и резервная проверка по таймеру | [0028](docs/adr/0028-watch-commands-stream.md) |
+
+### 24.8 Тесты
+
+* unit (`make rm-test`, `go test -race ./...`): 588 тестов (244 верхнего уровня, остальные — подтесты), без `DATA RACE`;
+* покрытие строк (`make rm-coverage`): 93,7 %, порог 70 %;
+* интеграционные (`make rm-it`): 77 тестов (адаптеры PostgreSQL и Redis — 30, сквозные в `it/` — 47; верхнего уровня 28 и 38) — полный путь, отказ роутера, зависшая команда и оповещение, два экземпляра,
+  негативный кэш, Redis на паузе, авторизация администратора и роутера, повтор подписи (в том числе общий режим PostgreSQL при обрыве Redis у одного экземпляра), строка `command_stuck` при `LOG_LEVEL=ERROR`, сроки и трассы, потоковая выдача `WatchCommands` (раздел 24.11).
+
+### 24.9 Типовые проблемы
+
+| Симптом | Что проверить |
+|---|---|
+| `Unauthenticated` у роутера | подпись: `ROUTER_AUTH_KEYS` и `ROUTER_AUTH_CURRENT_KEY_ID`; время вне окна `ROUTER_AUTH_MAX_SKEW` (в журнале `timestamp outside window`); повтор того же запроса — подписать заново |
+| Повтор подписи принят после сбоя Redis | не должно быть: отметка режима общая. Проверить `SELECT pg_until, now() FROM router_auth_replay_mode` и `ROUTER_AUTH_MODE_POLL`; при недоступной отметке экземпляр через три интервала сам включает проверку в PostgreSQL |
+| `Unauthenticated` у администратора | токен от `router-manager-consumer`, аудитория `router-manager`; токен брать через `localhost:<порт Keycloak>`, как `iss` в `KEYCLOAK_ISSUER_URI` |
+| `PermissionDenied` | нет роли: `commands.write` нужна для `CreateCommand`, `commands.read` — для `GetCommand` |
+| `UNAVAILABLE` с `ErrorInfo` `RESULT_UNKNOWN` при `CreateCommand` | повторить тот же вызов с тем же `request_id`: вернётся созданная команда, `created = false` |
+| Команда FAILED `TIMEOUT` без ответа роутера | так и задумано: повторной выдачи нет; новую команду создаёт администратор |
+| Поток `WatchCommands` отвечает `RESOURCE_EXHAUSTED` | на экземпляре открыто `ROUTER_WATCH_MAX_STREAMS` потоков (метрика `router_manager_watch_streams`); роутер должен вернуться к опросу |
+| Команда приходит в поток с задержкой до `ROUTER_WATCH_FALLBACK_INTERVAL` | сигнал не дошёл (Redis недоступен или подписка разорвана): растёт `router_manager_cache_errors_total{op="wake"}`, выдачи идут с `trigger="fallback"` в `router_manager_watch_deliveries_total` |
+| `router-manager` или эмулятор не стартует: переменная не задана | в `.env` нет ключей из `.env.example`: `ROUTER_PPROF_ENABLED`, `ROUTER_WATCH_FALLBACK_INTERVAL`, `ROUTER_WATCH_MAX_DURATION`, `ROUTER_WATCH_MAX_STREAMS`, `ROUTER_WATCH_SEND_TIMEOUT`, `ROUTER_GRPC_KEEPALIVE_TIME`, `ROUTER_GRPC_KEEPALIVE_TIMEOUT`, для эмулятора — `EMULATOR_MODE`, `EMULATOR_WATCH_STREAM_TIMEOUT` |
+| Нет экземпляра оповещения | поднят ли профиль `observability` (`make logs S=grafana`); правило — Grafana → Alerting → Alert rules |
+| `router-manager` не `healthy` | `make logs S=router-manager`; частые причины — база и роль (`router-manager-db-init`), Keycloak, Sentinel |
+| `make rm-test` / `make rm-it` не стартуют | Docker Desktop запущен; `rm-it` монтирует `/var/run/docker.sock` |
+| Тесты и сборка на чистой копии падают, в рабочей — нет | `git status --ignored`: исходники не должны быть в игноре (`.gitignore` привязывает `out/` к корню); проверка — `git clone` → `make rm-generate` → `make rm-test` |
+| `db-migrator-router-manager`: `role "…" does not exist` или `validate failed` | роль в `GRANT` берётся из `ROUTER_MANAGER_DB_USER`; V1 правили после применения — на стенде нужен пересчёт контрольной суммы Flyway (`repair`) по решению владельца стенда |
+
+### 24.10 Снимки стенда
+
+Сняты на поднятом стенде (`make up PROFILES=observability`, `make rm-emulator-up`, нагрузка — эмулятор и `make rm-quick-check`):
+
+* панель Grafana «IoT Platform — router-manager» при работающем эмуляторе — `docs/screenshots/grafana-router-manager.png`;
+* трасса опроса в Tempo (`PollCommand` → негативный кэш и одноразовость подписи в Redis → `INSERT router_auth_replay` → `UPDATE`
+  выдачи команды) — `docs/screenshots/tempo-trace-router-poll.png`;
+* сработавшее оповещение `RouterManagerCommandStuck` с экземплярами по `command_id` —
+  `docs/screenshots/grafana-alert-router-manager-command-stuck.png`.
+
+### 24.11 Потоковая выдача WatchCommands
+
+Серверный поток `WatchCommands` стоит рядом с `PollCommand` (необязательная часть, FR-027; решение — [ADR-0028](docs/adr/0028-watch-commands-stream.md),
+схема — `diagrams/rm-watch-commands-sequence.mmd`). Опрос остаётся: поток — вариант для роутеров, которым нужна малая задержка
+выдачи, ценой открытого соединения на роутер. Метод входит в контракт protos 1.1.0 (совместимое добавление, `buf breaking` WIRE_JSON;
+публикация версии в Nexus — человеком).
+
+* Подпись — HMAC роутера в метаданных **открытия** потока (метод `WatchCommands`, тело пустое): та же проверка и одноразовость,
+  что у унарных вызовов, срок проверки — `ROUTER_REQUEST_TIMEOUT`. Сообщения потока не подписываются.
+* Выдача — тот же `UPDATE … SKIP LOCKED`, что у опроса: команда уходит одному потоку ровно один раз, в том числе при двух
+  потоках одного роутера на двух экземплярах. Негативный кэш поток не использует.
+* Пробуждение — Redis Pub/Sub: после фиксации `CreateCommand` экземпляр публикует `router_id` в канал `router:cmd:wake:v1`;
+  у каждого экземпляра одна подписка, получив сигнал, он будит потоки этого роутера. Резерв: поток проверяет базу и без сигнала
+  раз в `ROUTER_WATCH_FALLBACK_INTERVAL` — Pub/Sub не доставляет сообщение при разрыве подписки и без подписчиков. Redis
+  недоступен — команды не теряются, задержка выдачи не больше резервного интервала. Ошибка публикации ответ `CreateCommand` не меняет.
+* Поток живёт не дольше `ROUTER_WATCH_MAX_DURATION` и закрывается статусом `OK` (так же при остановке экземпляра); роутер
+  подключается заново **с новой подписью**. Сверх `ROUTER_WATCH_MAX_STREAMS` — `RESOURCE_EXHAUSTED`, роутер возвращается к опросу.
+* Роутер, умерший без закрытия соединения (питание, сеть), и клиент, который не читает поток, не держат его до срока жизни:
+  первого обнаруживает проверка живости сервера (`ROUTER_GRPC_KEEPALIVE_*`), второго — срок отправки `ROUTER_WATCH_SEND_TIMEOUT`.
+  До обнаружения (не дольше `ROUTER_GRPC_KEEPALIVE_TIME` + `ROUTER_GRPC_KEEPALIVE_TIMEOUT`, 40 с на стенде) выдача может отдать
+  команду мёртвому потоку: она останется `SENT` и станет `FAILED (TIMEOUT)`, как при обрыве.
+* Команда, выданная потоку и не доставленная из-за обрыва, остаётся `SENT`: нет ответа за `ROUTER_COMMAND_SENT_TIMEOUT` — FAILED
+  (`TIMEOUT`) и оповещение, как у опроса. Отдельного подтверждения доставки нет, итог — `ReportResult`.
+
+| Переменная | На стенде | Назначение |
+|---|---|---|
+| `ROUTER_WATCH_FALLBACK_INTERVAL` | `5s` | резервная проверка базы без сигнала (строго меньше срока жизни потока) |
+| `ROUTER_WATCH_MAX_DURATION` | `10m` | предельное время жизни потока |
+| `ROUTER_WATCH_MAX_STREAMS` | `10000` | предел открытых потоков на экземпляр |
+| `ROUTER_WATCH_SEND_TIMEOUT` | `5s` | срок отправки одной команды в поток (меньше срока жизни потока): клиент жив, но не читает — поток закрывается статусом `DEADLINE_EXCEEDED`, место освобождается |
+| `ROUTER_GRPC_KEEPALIVE_TIME`, `ROUTER_GRPC_KEEPALIVE_TIMEOUT` | `30s`, `10s` | проверка живости клиента сервером: PING раз в `TIME`, нет ответа за `TIMEOUT` — соединение закрыто, поток и место под него освобождены (в сумме меньше срока жизни потока) |
+| `EMULATOR_MODE` | `poll` | `watch` — флот эмулятора получает команды потоком |
+| `EMULATOR_WATCH_STREAM_TIMEOUT` | `11m` | срок одного потока у эмулятора, больше `ROUTER_WATCH_MAX_DURATION`; сервер молчит — поток прерывается, роутер опрашивает и снова пробует поток |
+
+**Ограничения потоковой выдачи (не проверялись и не доработаны; необязательная часть):**
+
+* Нет разброса. Срок жизни потока и резервная проверка не размазаны по времени: после перезапуска экземпляра или деплоя роутеры
+  возвращаются почти одновременно, дальше резерв и переподключения идут синхронными волнами (каждое подключение — проверка подписи
+  в Redis и один `IssueNext`). Под нагрузкой это не измерялось; у опроса разброс есть (`StartJitter` эмулятора).
+* Резервная проверка не использует негативный кэш: при `ROUTER_WATCH_MAX_STREAMS` потоках и интервале 5 с это до 2000 запросов/с к
+  PostgreSQL на 10 000 потоков (расчёт; измерено на 1000 роутеров — `docs/load/router-manager-load.md`, разделы 5 и 6).
+* Метрики потока (`router_manager_watch_streams`, `router_manager_watch_deliveries_total`) на панели Grafana `router-manager` не
+  выведены, оповещения на недоступность подписки Pub/Sub нет: рост резерва виден только в метриках напрямую.
+* Проверка живости клиента (`ROUTER_GRPC_KEEPALIVE_*`) на стенде проверена один раз: пять потоков настоящего эмулятора, контейнер
+  заморожен `docker pause` (соединение не закрыто, PING без ответа) — `router_manager_watch_streams` упала с 5 до 0 на 42-й секунде
+  при ожидаемых 40 с (шаг опроса 5–6 с). Срок отправки `ROUTER_WATCH_SEND_TIMEOUT` на стенде не проверялся — только unit-тестами на
+  соединении в памяти; обрыв сети настоящим разрывом (а не заморозкой процесса) не воспроизводился. Не проверялись: смена мастера Redis через Sentinel для потока
+  (проверена пауза Redis); резервная проверка при интервале не
+  меньше `ROUTER_NEG_CACHE_TTL` отдельным прогоном (в отчёте нагрузки это расчёт).
+
+Метрики: `router_manager_watch_streams` (открытые потоки), `router_manager_watch_deliveries_total{trigger}` (`initial` — при
+открытии потока, `notify` — по сигналу, `fallback` — по резервной проверке), `router_manager_cache_errors_total{op="wake"}` (сигнал не
+опубликован). Метки `router_id` нет. Длительность вызова `WatchCommands` в `grpc_server_handling_seconds` — время жизни потока, а не
+время ответа.
+
+Пример (объявления `rmgrpc`, `TOKEN` и `AUTH` — раздел 24.3). В первом терминале откройте поток `demo-router-1`
+(`-max-time` ограничивает просмотр):
+
+```bash
+SIGN=()
+while IFS= read -r line; do SIGN+=(-H "$line"); done < <(
+  docker compose --env-file .env -f infrastructure/docker-compose.yaml --profile emulator \
+    run --rm -T --no-deps router-emulator sign demo-router-1 WatchCommands < /dev/null \
+  | sed -n "s/^-H '\(.*\)'\$/\1/p")
+rmgrpc iotplatform.router.v1.RouterAgentService/WatchCommands "${SIGN[@]}" -max-time 60 -d '{}'
+```
+
+Во втором терминале создайте команду — она сразу появится в потоке первого, в базе станет `SENT`; ответ роутера — `ReportResult`, как в 24.3:
+
+```bash
+rmgrpc iotplatform.router.v1.RouterAdminService/CreateCommand "${AUTH[@]}" \
+  -d '{"router_id":"demo-router-1","type":"COMMAND_TYPE_REBOOT","request_id":"demo-watch-1"}'
+```
+
+Тесты: `make rm-test`, `make rm-it` — сквозные `it/watch_test.go` (сигнал со второго экземпляра, два потока на двух экземплярах —
+каждая команда один раз, Redis на паузе — выдача по резерву, оборванный поток — FAILED `TIMEOUT`, срок жизни и предел потоков,
+остановка экземпляра, флот эмулятора в режиме `watch`). Не проверено: смена мастера Redis через Sentinel (проверена пауза Redis) и
+работа потока под нагрузкой на стенде (24.12).
+
+### 24.12 Нагрузочная проверка (FR-027)
+
+Одноразовый проверочный стенд: отдельный `COMPOSE_PROJECT_NAME`, стенд владельца не трогать. Скрипт очищает очередь команд (`TRUNCATE router_commands CASCADE`) и без `RM_LOAD_CONFIRM_DISPOSABLE=yes` отказывается работать, не тронув стенд. Скрипт пересоздаёт `router-manager`
+и при `RM_LOAD_RESTART_POSTGRES=yes` перезапускает `postgres` с `pg_stat_statements` (`infrastructure/docker-compose.load.yaml`).
+
+```bash
+make up PROFILES=observability && make rm-emulator-up
+RM_LOAD_CONFIRM_DISPOSABLE=yes RM_LOAD_RESTART_POSTGRES=yes make rm-load
+```
+
+Параметры — переменные `RM_LOAD_*` (`scripts/load-check.sh`, начало файла): число роутеров, интервал опроса, длительность, длительность
+профиля, каталог результатов, число создателей команд `RM_LOAD_CREATE_WORKERS`, `RM_LOAD_COMPARE_WATCH=no` отключает сравнение с потоком.
+
+Что делает скрипт: (1) прогон с негативным кэшем и (2) без него: частота опросов, p50/p95/p99 ответа, доля ответов из кэша, нагрузка на
+`router_commands` по `pg_stat_statements`, профиль CPU `/debug/pprof/profile` (`ROUTER_PPROF_ENABLED=true` на время прогона) и `pprof -top`;
+(3) два прогона «опрос против потока» (`EMULATOR_MODE=poll` и `watch`): команды создаются во время прогона сервисным токеном,
+в сводке — задержка выдачи по `created_at` команды, нагрузка на базу, выдачи потоку по причинам. Эмулятор отдельно:
+`router-emulator load` (`EMULATOR_LOAD_DURATION`, `EMULATOR_LOAD_SCRAPE_URLS`).
+
+Бенчмарк подписи (пул объектов на горячем пути): `go test -run XXX -bench . -benchmem -count=5 -cpu 1 ./internal/routerauth/` в
+`services/router-manager` (в контейнере `golang`). Методика, измеренные выделения и результаты стенда —
+[docs/load/router-manager-load.md](docs/load/router-manager-load.md); числа вносятся только из реального прогона.
+
+Результаты прогона на одноразовом стенде (1000 роутеров, опрос раз в 1 с, 60 с, остальные сервисы стенда остановлены; условия и
+ограничения — в документе): негативный кэш сократил запросы к `router_commands` с 58 826 до 4115 (в 14,3 раза); в профиле CPU
+главное — проверка одноразовости подписи (`ReplayGuard.Check` 25,9 %), а не сама подпись (`Keyring.Verify` 2,0 %); задержка
+выдачи p50 — 558,5 мс при опросе и 8,3 мс при потоке, но поток с резервной проверкой раз в 5 с дал в 2,9 раза больше запросов к
+базе (12 598 против 4362). При 2000 роутерах результат зависит от загрузки хоста (раздел 3 документа), поэтому на одном хосте
+число роутеров лучше брать с запасом по процессору (`RM_LOAD_ROUTERS=1000`) и остановить сервисы, не участвующие в опросе.

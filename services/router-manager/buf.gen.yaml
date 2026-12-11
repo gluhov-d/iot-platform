@@ -1,0 +1,12 @@
+# Генерация Go-кода контракта router-manager: локальные плагины из образа сборки, сеть к buf.build не нужна (R13).
+# Запускает scripts/generate.sh из каталога сервиса; вывод — internal/gen (в .gitignore).
+version: v2
+managed:
+  enabled: false
+plugins:
+  - local: protoc-gen-go
+    out: internal/gen
+    opt: paths=source_relative
+  - local: protoc-gen-go-grpc
+    out: internal/gen
+    opt: paths=source_relative
