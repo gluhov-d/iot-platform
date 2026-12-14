@@ -1,42 +1,85 @@
 sequenceDiagram
     actor U as Пользователь
     participant O as api-orchestrator
+    participant L as Redis
     participant A as Axon Server
+    participant W as Обработчик саги
+    participant I as Keycloak
     participant D as device-service
+    participant K as Kafka
     participant C as device-collector-service
     participant R as router-manager
     participant E as event-service
-    participant K as Kafka
-    U->>O: POST agent-updates, роль, CSRF, Idempotency-Key
-    O->>A: Условно записать UpdateAccepted, operationId
-    alt Первый запуск
-        A-->>O: Подтверждение записи
-        O-->>U: 202 и Location
-    else Тот же ключ и тот же вход
-        A-->>O: Уже существующий operationId
-        O-->>U: 202 с тем же Location, без новой саги
-    else Другой вход по ключу или занятое устройство
-        O-->>U: 409
+    U->>O: POST agent-updates, cookie, CSRF, Idempotency-Key
+    O->>O: Проверить сессию, Origin, CSRF, agents.update и вход
+    O->>L: Общий лимит запусков по sub
+    break Лимит исчерпан или Redis недоступен
+        O-->>U: 429 + Retry-After либо 503, без записи в Axon
     end
-    Note over O,A: Ниже фоновый процесс только для записанной операции
-    A-->>O: UpdateAccepted с trace context
-    O->>A: Условно записать начало SET
-    O->>D: Принять SET с постоянным stepId
-    D->>K: DeviceInfo по deviceId
-    K-->>D: Ack
-    D-->>O: 202
-    K-->>C: Применить и сохранить исход на primary
-    O->>D: Прочитать коррелированный результат шага
-    D-->>O: APPLIED, прежняя версия и routerId
-    O->>A: Записать исход SET и начало CREATE
-    O->>R: CreateCommand UPDATE_AGENT по request_id
-    R-->>O: Команда подтверждена, commandId
-    O->>A: Записать исход CREATE и начало EVENT
-    O->>E: POST AGENT_UPDATE_ACCEPTED, eventId=operationId
-    E->>K: DeviceEvent по deviceId
-    K-->>E: Ack, запись станет видна асинхронно
-    E-->>O: 202
-    O->>A: Записать SUCCEEDED, не ждать установки агента
+    Note over O,A: K1 = (issuer, sub, hash(key)), D1 = deviceId<br/>H = хеш канонической пары (deviceId, targetVersion)
+    loop До решения в бюджете HTTP
+        O->>A: Прочитать события по K1 ИЛИ D1 на единой позиции p
+        A-->>O: Привязка ключа и активная операция устройства на p
+        break K1 уже есть, проверяется первым
+            O-->>U: Тот же H → 202 с прежними operationId и Location, иной → 409
+        end
+        break Новый ключ, D1 занят, включая MANUAL_REVIEW
+            O-->>U: 409, вторая операция не создаётся
+        end
+        O->>A: DCB: атомарно записать UpdateAccepted(operationId, K1, D1, H, traceparent)<br/>только если после p нет событий ни по K1, ни по D1
+        alt Конфликт записи
+            A-->>O: Конфликт, запись не выполнена
+            O->>O: Вернуться к началу цикла и перечитать K1 ИЛИ D1
+        else Запись подтверждена
+            A-->>O: Сохранён operationId
+            O-->>U: 202, operationId и Location, выйти из цикла
+        end
+    end
+    break Нет подтверждения к сроку HTTP
+        O-->>U: 503, повтор клиента с тем же ключом
+    end
+    Note over A,W: Фоновая обработка сохранённого UpdateAccepted не зависит от ответа HTTP и сессии.<br/>После рестарта обработчик продолжает по журналу Axon.
+    A-->>W: UpdateAccepted, в том числе после рестарта
+    W->>W: Восстановить traceparent, создать дочерний span шага
+    W->>I: client_credentials по целевой audience, без сессии пользователя
+    I-->>W: Сервисный JWT, обновлять по exp для каждого API
+    Note over W,E: Перед каждой записью только победитель условного AttemptStarted отправляет запрос.<br/>При восстановлении начатого шага — сверка, без повторной записи.
+    opt SET READY, при рестарте с AttemptStarted сразу к чтению
+        W->>A: AttemptStarted SET, stepId, абсолютный deadline = время старта + 30 с (настройка стенда), сохраняется
+        W->>D: HTTP SET(stepId, operationId, targetVersion), сервисный JWT + traceparent
+        D->>K: DeviceInfo по deviceId, traceparent
+        break Доказанный отказ до публикации
+            D-->>W: Команда не принята
+            W->>A: FAILED, без CREATE и RESTORE
+        end
+        opt Kafka приняла запись
+            K-->>D: Ack
+            D-->>W: 202 — только приём, не APPLIED (ответ может потеряться)
+            K-->>C: SET по deviceId и stepId
+            C->>C: На primary в одной транзакции: проверить устройство и routerId,<br/>сохранить oldVersion, изменить версию и владельца либо записать REJECTED
+        end
+    end
+    loop Пока исход неизвестен до сохранённого срока, включая потерю 202 и рестарт
+        W->>D: HTTP GET результата по deviceId и stepId, сервисный JWT + traceparent
+        D-->>W: Primary через Proxy: APPLIED с oldVersion и routerId либо REJECTED<br/>404 или тайм-аут → пока неизвестно
+    end
+    break REJECTED без изменения
+        W->>A: FAILED, без CREATE и RESTORE
+    end
+    break К сроку исход SET неизвестен
+        W->>A: MANUAL_REVIEW и алерт, без CREATE
+    end
+    Note over W,D: Только APPLIED, oldVersion может быть null
+    W->>A: Сохранить исход SET и AttemptStarted CREATE
+    Note over W,E: Далее успешный путь. Отказы и восстановление CREATE и EVENT — на схеме компенсации.
+    W->>R: gRPC CreateCommand UPDATE_AGENT, request_id=operationId:router-create<br/>metadata: сервисный JWT + traceparent
+    R-->>W: commandId
+    W->>A: Сохранить commandId и AttemptStarted EVENT с timestampMs
+    W->>E: HTTP POST AGENT_UPDATE_ACCEPTED, eventId=operationId<br/>сервисный JWT + traceparent
+    E->>K: DeviceEvent по deviceId, traceparent
+    K-->>E: Ack
+    E-->>W: 202, видимость в истории асинхронна
+    W->>A: SUCCEEDED, не ждать установки агента
     U->>O: GET статуса по operationId
     O->>A: Прочитать исход для инициатора
     O-->>U: SUCCEEDED

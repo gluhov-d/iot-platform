@@ -13,12 +13,12 @@ flowchart LR
             router_manager["<b>router-manager</b> ×2<br/><i>Go 1.26, gRPC, pgx</i><br/>NEW → SENT → SUCCESS / FAILED<br/>или NEW → CANCELLED до выдачи.<br/>Администратор — сервисный JWT,<br/>роутер — приватный контур с HMAC.<br/>Негативный кэш в Redis, оповещение по тайм-ауту"]
             event_service["<b>event-service</b><br/><i>Java 25, Spring Boot</i><br/>REST: события из ClickHouse, запись через Kafka,<br/>202 после подтверждения брокера"]
             device_gateway["<b>Device Gateway</b><br/><i>Spring Boot, MQTT/HTTP adapter</i><br/>Протокольный шлюз устройств: принимает<br/>MQTT/HTTP, проверяет устройство, публикует<br/>в Kafka"]
-            events_collector["<b>events-collector-service</b><br/><i>Spring Boot 4, Kafka consumer</i><br/>events -> ClickHouse (device_events с данными<br/>устройства + outbox); DeviceInfo в devices<br/>(operation = null) - только новое устройство<br/>или изменённые данные. После N попыток записи —<br/>FailedEvent в failed-events"]
+            events_collector["<b>events-collector-service</b><br/><i>Spring Boot 4, Kafka consumer</i><br/>events → ClickHouse: аудит AGENT_UPDATE_ACCEPTED<br/>только в device_events. Outbox и DeviceInfo в devices<br/>только для телеметрии<br/>(operation = null) - только новое устройство<br/>или изменённые данные. После N попыток записи —<br/>FailedEvent в failed-events"]
             device_collector["<b>device-collector-service</b><br/><i>Spring Boot 4, Kafka consumer</i><br/>Единственный писатель реестра устройств:<br/>события роутера и команды CREATE / UPDATE /<br/>DELETE, идемпотентно; после COMMIT<br/>сбрасывает кэш устройства. Невалидное или<br/>недоступный шард — FailedEvent в failed-events"]
             failed_processor["<b>failed-events-processor</b><br/><i>Spring Boot 4, Kafka consumer, S3 API</i><br/>failed-events → один JSON-объект на сообщение в MinIO.<br/>Смещение — после записи. Повторная доставка<br/>не создаёт второй объект"]
         end
         subgraph kafka["Kafka · Message Broker"]
-            topic_events[/"<b>events</b><br/><i>Kafka topic, delete</i><br/>Сырые события устройств (Avro<br/>DeviceEvent), ключ deviceId"/]
+            topic_events[/"<b>events</b><br/><i>Kafka topic, delete</i><br/>Телеметрия и аудит (Avro<br/>DeviceEvent), ключ deviceId"/]
             topic_device[/"<b>devices</b><br/><i>Kafka topic, delete, хранение 30 суток</i><br/>DeviceInfo, ключ deviceId: события роутера<br/>(operation = null) и команды device-service<br/>(operation CREATE / UPDATE / DELETE).<br/>Команда несёт все поля администратора.<br/>Хранение вместо сжатия: порядок «команда →<br/>снимок» не теряется (ADR-0011)"/]
             topic_failed[/"<b>failed-events</b><br/><i>Kafka topic, delete, 3 раздела, хранение 14 суток</i><br/>FailedEvent (Avro): исходное сообщение байт в байт,<br/>ключ sourceTopic-sourcePartition-sourceOffset"/]
         end
@@ -38,14 +38,14 @@ flowchart LR
             replica1[("<b>postgres-shard-1-replica</b><br/><i>PostgreSQL 18, hot standby</i><br/>Только чтение: источник devices_read,<br/>роль device_reader")]
             db_migrator["<b>db-migrator</b><br/><i>Java 25, Flyway 12.11</i><br/>Одноразовая задача: миграции (IF NOT EXISTS)<br/>напрямую на primary каждого шарда,<br/>сверка версий схемы; второй запуск —<br/>iot_commands"]
         end
-        pg[("<b>PostgreSQL</b><br/><i>PostgreSQL 16, базовый стенд</i><br/>iot_commands: router_commands<br/>(роль router_manager); БД Camunda")]
+        pg[("<b>PostgreSQL</b><br/><i>PostgreSQL 16, базовый стенд</i><br/>iot_commands: команды router-manager и их статусы<br/>Отдельная схема Axon TokenStore: только позиция<br/>обработчика и claim, не журнал/состояние операции")]
         subgraph redis_ha["Redis · общий для платформы"]
             sentinel["<b>redis-sentinel</b> ×3<br/><i>Redis Sentinel, кворум 2</i><br/>Следит за master platform-redis,<br/>при отказе назначает новый; клиенты<br/>узнают адрес master у Sentinel"]
             redis[("<b>redis</b> (master) + <b>redis-replica</b><br/><i>Redis 8</i><br/>outbox:lease, devices:published, devices:fingerprint;<br/>кэш device:cache:v1:{deviceId} — данные и version (TTL кэша);<br/>device:floor:v1:{deviceId} — минимальная версия для<br/>записи, свой срок DEVICE_CACHE_FLOOR_TTL;<br/>router:cmd:none:v1:{routerId}, router:cmd:gen:v1:{routerId},<br/>router:sig:v1 — принятые подписи роутеров (120 с)")]
         end
         clickhouse[("<b>ClickHouse</b><br/><i>Колоночная БД</i><br/>iot_platform: device_events, device_outbox<br/>(ReplacingMergeTree),<br/>device_publication_audit (MergeTree)")]
         minio[("<b>MinIO</b><br/><i>Object Storage, одна нода</i><br/>Бакеты failed-events, mimir-blocks, loki-chunks,<br/>tempo-traces, backups (префиксы postgres/, clickhouse/)")]
-        axon[("<b>Axon Server</b><br/>Журнал и состояние операции обновления агента<br/>Постоянный том")]
+        axon[("<b>Axon Server</b><br/>Постоянный том · журнал событий операции<br/>и её состояние, включая незавершённый шаг<br/>Источник восстановления саги после перезапуска")]
         subgraph obs["Наблюдаемость"]
             alloy["<b>Alloy</b><br/><i>Grafana Alloy</i><br/>Агент: читает логи контейнеров проекта<br/>через Docker API, принимает OTLP-трейсы,<br/>скрейпит метрики сервисов и экспортёров,<br/>remote write в Mimir"]
             mimir[("<b>Mimir</b><br/><i>Grafana Mimir 3.2.6, монолит</i><br/>Метрики (remote write от Alloy), blocks и ruler в MinIO")]
@@ -61,17 +61,17 @@ flowchart LR
     %% Вход инженера
     engineer -- "Вход и прикладной API · HTTPS, session cookie" --> orchestrator
     orchestrator -- "Сессии и общие лимиты · Redis" --> redis
-    orchestrator -- "Журнал операции, условная запись · Axon" --> axon
-    orchestrator -- "Позиция процессора Axon · JDBC" --> pg
+    orchestrator -- "Условная запись и чтение журнала/состояния;<br/>после рестарта восстановить незавершённый шаг · Axon" --> axon
+    orchestrator -- "TokenStore: позиция обработчика и claim;<br/>не бизнес-состояние · JDBC" --> pg
     orchestrator -- "События устройства и публикация аудита · REST, сервисный JWT" --> event_service
     %% T: приём телеметрии и реестр устройств
     device -- "T1. Телеметрия, состояние устройства · MQTT/HTTP" --> device_gateway
     device_gateway -- "T2. Устройство известно и активно? · Redis" --> redis
     device_gateway -- "T3. DeviceEvent с данными устройства · Kafka, Avro" --> topic_events
     events_collector -- "T4. Чтение, ack после записи · Kafka" --> topic_events
-    events_collector -- "T5. device_events + outbox с данными<br/>устройства; сбой записи - N попыток · JDBC/HTTP" --> clickhouse
+    events_collector -- "T5. device_events, только телеметрия → outbox с данными<br/>устройства; сбой записи - N попыток · JDBC/HTTP" --> clickhouse
     events_collector -- "T6. Аренда публикатора; отпечаток<br/>опубликованных данных · Redis" --> redis
-    events_collector -- "T7. DeviceInfo (operation = null), если устройство<br/>новое или его данные изменились · Kafka, Avro" --> topic_device
+    events_collector -- "T7. Только телеметрия: DeviceInfo, если устройство<br/>новое или его данные изменились · Kafka, Avro" --> topic_device
     device_collector -- "T8. Чтение по одному, ack после COMMIT<br/>и сброса кэша · Kafka" --> topic_device
     device_collector -- "T9. Журнал + состояние устройства в одной<br/>транзакции, RETURNING version · JDBC, база devices" --> proxy
     proxy -- "T10. Маршрут по device_id · JDBC" --> shard0
@@ -131,7 +131,7 @@ flowchart LR
     orchestrator -- "C1. Create, Find, Cancel + сервисный JWT · gRPC" --> router_manager
     router -- "C2. Poll, Watch и ReportResult · приватный gRPC с HMAC" --> router_manager
     router_manager -- "C3. «Нет команды» и поколение роутера (Lua) · Redis master" --> redis
-    router_manager -- "C4. Выдача SKIP LOCKED, статусы, зависшие + outbox событий,<br/>резерв одноразовости подписи · pgx" --> pg
+    router_manager -- "C4. Команды и статусы; выдача SKIP LOCKED,<br/>outbox событий, резерв одноразовости подписи · pgx" --> pg
     router_manager -. "C5. Ключи JWKS (кэш, обновление по kid) · HTTP" .-> keycloak
     event_service -- "DeviceEvent, acks=all · Kafka, Avro" --> topic_events
     %% M: метрики (Alloy собирает и отправляет в Mimir; экспортёры скрейпит Alloy)

@@ -1,4 +1,4 @@
-%% Прием события: at-least-once, offset подтверждается только после записи в обе таблицы
+%% Прием события: at-least-once, offset подтверждается только после записи истории (для телеметрии также outbox)
 %% или после публикации FailedEvent в failed-events. Реестр устройств: событие может нести данные устройства (DeviceEvent 1.2: имя, ОС и её версия, прошивка)
 sequenceDiagram
     autonumber
@@ -42,8 +42,9 @@ sequenceDiagram
         C->>L: DeviceEvent
         L->>L: MDC: topic, partition, offset, eventId, deviceId
         L->>S: ingest(event)
-        S->>V: validate(eventId, deviceId, eventType, timestampMs, device)
-        alt событие невалидно (в т. ч. device.deviceId ≠ deviceId)
+        S->>V: validate(eventId, deviceId, eventType, timestampMs, device, sourceSystem)
+        Note over S,V: Для AGENT_UPDATE_ACCEPTED обязателен sourceSystem = api-orchestrator
+        alt событие невалидно (включая неверный источник аудита или device.deviceId ≠ deviceId)
             V-->>S: InvalidEventException
             S-->>H: исключение - не повторяется
             H->>D: FailedEvent VALIDATION_FAILED, key и value — исходные байты из x-raw-key, x-raw-value (не DeviceEvent, пересериализованный из объекта)
@@ -60,6 +61,7 @@ sequenceDiagram
                 end
             end
         else событие валидно
+
             S->>S: event_date = дата в UTC, ingested_at = now<br/>device_snapshot = снимок в Avro JSON, '' - если снимка нет
             S->>CE: INSERT device_events (+ device_snapshot, device_name, os_name, os_version,<br/>firmware_version, source_system, payload) - колонки добавлены ADD COLUMN IF NOT EXISTS
             alt ошибка записи
@@ -82,6 +84,10 @@ sequenceDiagram
                     end
                 end
             else записано
+                break eventType = AGENT_UPDATE_ACCEPTED, sourceSystem = api-orchestrator
+                    S-->>L: Аудит сохранён, без device_outbox и DeviceInfo даже для нового устройства
+                    L->>K: commit offset после записи в device_events
+                end
                 S->>CO: INSERT device_outbox (state_version=1, NEW, attempts=0, device_snapshot,<br/>trace_id/span_id текущего спана - для сквозного трейса)
                 alt ошибка записи
                     CO-->>S: ошибка

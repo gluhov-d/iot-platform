@@ -1,42 +1,109 @@
 sequenceDiagram
-    participant O as Сага оркестратора
     participant A as Axon Server
-    participant D as device-service
+    participant O as Обработчик саги
+    participant I as Keycloak
     participant R as router-manager
     participant E as event-service
-    Note over O,D: SET применён владельцем, прежняя версия известна
-    O->>A: Записать начало CREATE
-    O->>R: CreateCommand UPDATE_AGENT
-    alt CREATE доказанно отклонён
-        O->>A: Записать отказ, отменять нечего
-    else CREATE принят
-        R-->>O: commandId
-        O->>A: Записать исход CREATE и начало EVENT
-        O->>E: POST AGENT_UPDATE_ACCEPTED
-        break Исход неизвестен и чтением не разрешился
-            O->>A: MANUAL_REVIEW, без слепого повтора записи
+    participant H as ClickHouse
+    participant D as device-service
+    participant C as device-collector-service
+    A-->>O: Восстановить последний шаг, его срок и traceparent из журнала
+    O->>I: client_credentials для каждой audience независимо от logout
+    I-->>O: Сервисный JWT, обновлять до истечения срока
+    Note over A,O: SET подтверждён как APPLIED, прежняя версия и routerId сохранены.<br/>Вход с сохранённого шага, завершённые шаги пропускаются.<br/>AttemptStarted хранит ключ и абсолютный срок. Отправляет только победитель append.<br/>После потери ответа или рестарта — только сверка чтением без продления срока.
+    opt Шаг CREATE
+        alt Новая попытка
+            O->>A: Условный AttemptStarted CREATE, request_id=operationId:router-create
+            O->>R: CreateCommand(router_id, request_id), metadata: сервисный JWT + traceparent
+            R-->>O: commandId, доказанный отказ либо неизвестный исход
+        else Восстановлен AttemptStarted CREATE или потерян ответ
+            O->>O: Считать исход неизвестным, не повторять CreateCommand
         end
-        break Событие принято или найдено по ключу
-            O->>A: SUCCEEDED, компенсация не нужна
+        loop Пока CREATE неизвестен и срок не истёк
+            O->>R: FindCommandByRequestId(router_id, request_id), metadata: сервисный JWT + traceparent
+            R-->>O: Совпавшая команда с commandId либо NOT_FOUND / сбой (ещё неизвестно)
         end
-        E-->>O: Доказанный отказ EVENT
-        O->>A: Записать начало CANCEL
-        O->>R: CancelCommand, атомарно NEW → CANCELLED
-        break Уже выдана, отмена не подтверждена или не удалась
-            O->>A: MANUAL_REVIEW и алерт, версию не возвращать
+        break Нет достоверного результата к сроку или данные расходятся
+            O->>A: MANUAL_REVIEW и алерт, не выполнять RESTORE
         end
-        R-->>O: CANCELLED, в том числе повторное подтверждение
-    else Исход CREATE неизвестен
-        break Сверить FindCommandByRequestId
-            O->>A: Если найдено — продолжить с EVENT<br/>иначе в дедлайн MANUAL_REVIEW
+        alt Команда подтверждена сразу или найдена при сверке
+            O->>A: Сохранить commandId и перевести в EVENT READY
+        else Доказанный отказ CREATE без создания команды
+            O->>A: Сохранить отказ и перейти к RESTORE, минуя EVENT и CANCEL
         end
     end
-    O->>A: Записать начало RESTORE
-    O->>D: RESTORE по стабильному stepId операции
-    D-->>O: 202 после Kafka ack
-    O->>D: Прочитать итог на primary через владельца API
-    alt RESTORE подтверждён
+    opt Шаг EVENT, commandId сохранён
+        alt EVENT READY
+            O->>A: Условный AttemptStarted EVENT, eventId=operationId, timestampMs и payload
+            O->>E: POST /api/v1/events AGENT_UPDATE_ACCEPTED, сервисный JWT + traceparent
+            E-->>O: 202 после Kafka ack, доказанный отказ публикации либо неизвестный исход
+        else Восстановлен AttemptStarted EVENT или потерян ответ
+            O->>O: Исход неизвестен, не повторять POST
+        end
+        loop Потеря ответа или рестарт, пока исход неизвестен до срока EVENT
+            O->>E: GET /api/v1/events/{eventId}, сервисный JWT + traceparent
+            E->>H: SELECT по eventId с дедупликацией
+            H-->>E: История может отставать от Kafka
+            E-->>O: 200 с событием, 409 неоднозначности или 404 / сбой (ещё неизвестно)
+            O->>O: Для 200 сверить deviceId, eventId, тип, источник, timestampMs и payload
+        end
+        break 202 или найдено точное совпадение
+            O->>A: SUCCEEDED, отмена не нужна
+        end
+        break Неоднозначность, несовпадение или неизвестный исход к сроку
+            O->>A: MANUAL_REVIEW и алерт, без CANCEL и RESTORE
+        end
+        O->>A: Только доказанный отказ публикации → CANCEL READY
+    end
+    opt Шаг CANCEL
+        alt CANCEL READY
+            O->>A: Условный AttemptStarted CANCEL
+            O->>R: CancelCommand(commandId), metadata: сервисный JWT + traceparent
+            R->>R: Атомарно NEW → CANCELLED, гонка с выдачей NEW → SENT
+            R-->>O: CANCELLED, уже выдана либо неизвестный исход
+        else Восстановлен AttemptStarted CANCEL или потерян ответ
+            O->>O: Сверить состояние без повторной CancelCommand
+        end
+        loop Пока отмена неизвестна до срока CANCEL
+            O->>R: FindCommandByRequestId, metadata: сервисный JWT + traceparent
+            R-->>O: Текущее состояние команды
+        end
+        break Команда выдавалась, отказ или CANCELLED не подтверждён к сроку
+            O->>A: MANUAL_REVIEW и алерт, версию не возвращать
+        end
+        O->>A: Подтверждено CANCELLED → RESTORE READY
+    end
+    Note over A,C: RESTORE только после доказанного отказа CREATE или подтверждённой отмены
+    alt RESTORE READY, первая отправка
+        O->>A: Условный AttemptStarted RESTORE со своим постоянным stepId
+        O->>D: HTTP RESTORE(operationId, stepId), сервисный JWT + traceparent
+        break Доказанный отказ до публикации RESTORE
+            O->>A: MANUAL_REVIEW и алерт
+        end
+        D--)C: Через Kafka devices: RESTORE, traceparent
+        D-->>O: 202 после Kafka ack — не результат возврата (ответ может потеряться)
+    else Восстановлен AttemptStarted RESTORE или потерян HTTP-ответ
+        O->>O: Не повторять RESTORE, перейти к чтению исхода по stepId
+    end
+    opt Обработка RESTORE у владельца записи
+        C->>C: Транзакция на primary: сначала проверить stepId
+        alt Повтор шага
+            C->>C: Вернуть сохранённый результат без записи
+        else Новый RESTORE
+            C->>C: Проверить, что есть APPLIED SET этой operationId и его oldVersion в журнале.<br/>Затем сравнить lastAgentOperationId = operationId и desired = target из SET.<br/>Каждая смена desired меняет или сбрасывает владельца, даже при возврате к target.
+            alt Устройство активно, SET этой операции всё ещё владеет версией
+                C->>C: CAS → oldVersion из журнала SET (включая null), снять владельца и записать APPLIED
+            else Нет подтверждённого SET/oldVersion, устройство удалено или CAS не прошёл
+                C->>C: REJECTED / CONFLICT в журнал, более свежую версию не менять
+            end
+        end
+    end
+    loop После 202, потери ответа или рестарта, пока RESTORE неизвестен до срока
+        O->>D: HTTP GET результата по deviceId и stepId, сервисный JWT + traceparent
+        D-->>O: Исход с primary через Proxy, 404 не окончателен
+    end
+    alt RESTORE подтверждён как APPLIED
         O->>A: ROLLED_BACK
-    else Отказ либо неразрешённый исход RESTORE
-        O->>A: MANUAL_REVIEW и алерт
+    else Конфликт, отказ или исход неизвестен к сроку
+        O->>A: MANUAL_REVIEW и алерт, устройство остаётся занятым
     end

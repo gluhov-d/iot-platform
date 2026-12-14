@@ -14,7 +14,7 @@ flowchart LR
         listener["KafkaEventListener<br/>adapter.in.kafka"]
         errors["DefaultErrorHandler<br/>+ FailedEventRecoverer (ConsumerRecordRecoverer)<br/>невалидное — сразу; сбой ClickHouse — N попыток<br/>(пауза растёт, со случайным разбросом)<br/>FailedEvent синхронно, смещение — после ack"]
         job["OutboxPublisherJob<br/>adapter.in.scheduler"]
-        ingest["EventIngestionService<br/>+ DeviceEventValidator<br/>+ DeviceEventMapper"]
+        ingest["EventIngestionService<br/>+ DeviceEventValidator: тип и источник аудита<br/>+ DeviceEventMapper"]
         publish["OutboxPublishingService"]
         eventRepo["ClickHouseEventRepository"]
         outboxRepo["ClickHouseOutboxRepository"]
@@ -26,8 +26,9 @@ flowchart LR
 
         listener --> ingest
         listener -. "исключение" .-> errors
-        ingest --> eventRepo
-        ingest --> outboxRepo
+        ingest -->|"Допустимая телеметрия и аудит от api-orchestrator"| eventRepo
+        ingest -. "AGENT_UPDATE_ACCEPTED с неверным sourceSystem<br/>ошибка валидации, без outbox" .-> errors
+        ingest -->|"Только телеметрия, не аудит"| outboxRepo
         job --> publish
         publish --> lease
         publish --> outboxRepo
