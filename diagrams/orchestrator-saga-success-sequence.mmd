@@ -10,7 +10,7 @@ sequenceDiagram
     participant C as device-collector-service
     participant R as router-manager
     participant E as event-service
-    U->>O: POST agent-updates, cookie, CSRF, Idempotency-Key
+    U->>O: POST agent-updates для deviceId, targetVersion, cookie, CSRF, Idempotency-Key
     O->>O: Проверить сессию, Origin, CSRF, agents.update и вход
     O->>L: Общий лимит запусков по sub
     break Лимит исчерпан или Redis недоступен
@@ -26,7 +26,7 @@ sequenceDiagram
         break Новый ключ, D1 занят, включая MANUAL_REVIEW
             O-->>U: 409, вторая операция не создаётся
         end
-        O->>A: DCB: атомарно записать UpdateAccepted(operationId, K1, D1, H, traceparent)<br/>только если после p нет событий ни по K1, ни по D1
+        O->>A: DCB: атомарно записать UpdateAccepted(operationId, K1, D1, targetVersion, H, traceparent)<br/>только если после p нет событий ни по K1, ни по D1
         alt Конфликт записи
             A-->>O: Конфликт, запись не выполнена
             O->>O: Вернуться к началу цикла и перечитать K1 ИЛИ D1
@@ -38,13 +38,15 @@ sequenceDiagram
     break Нет подтверждения к сроку HTTP
         O-->>U: 503, повтор клиента с тем же ключом
     end
-    Note over A,W: Фоновая обработка сохранённого UpdateAccepted не зависит от ответа HTTP и сессии.<br/>После рестарта обработчик продолжает по журналу Axon.
-    A-->>W: UpdateAccepted, в том числе после рестарта
+    Note over A,W: AC-01: возможен перезапуск после 202 до первой попытки SET.<br/>Повторный POST и сессия пользователя не нужны.
+    W->>A: Прочитать журнал операции при запуске или восстановлении
+    A-->>W: UpdateAccepted: operationId, D1 = deviceId, targetVersion, traceparent и последующие записи
+    W->>W: Взять исходную targetVersion из события, H нужен только для сравнения запросов
     W->>W: Восстановить traceparent, создать дочерний span шага
     W->>I: client_credentials по целевой audience, без сессии пользователя
     I-->>W: Сервисный JWT, обновлять по exp для каждого API
     Note over W,E: Перед каждой записью только победитель условного AttemptStarted отправляет запрос.<br/>При восстановлении начатого шага — сверка, без повторной записи.
-    opt SET READY, при рестарте с AttemptStarted сразу к чтению
+    alt В журнале только UpdateAccepted, SET ещё не начат
         W->>A: AttemptStarted SET, stepId, абсолютный deadline = время старта + 30 с (настройка стенда), сохраняется
         W->>D: HTTP SET(stepId, operationId, targetVersion), сервисный JWT + traceparent
         D->>K: DeviceInfo по deviceId, traceparent
@@ -58,6 +60,8 @@ sequenceDiagram
             K-->>C: SET по deviceId и stepId
             C->>C: На primary в одной транзакции: проверить устройство и routerId,<br/>сохранить oldVersion, изменить версию и владельца либо записать REJECTED
         end
+    else Уже записан AttemptStarted SET без результата
+        W->>W: Восстановить stepId и срок, не отправлять SET повторно
     end
     loop Пока исход неизвестен до сохранённого срока, включая потерю 202 и рестарт
         W->>D: HTTP GET результата по deviceId и stepId, сервисный JWT + traceparent
