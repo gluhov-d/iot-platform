@@ -7,11 +7,11 @@ flowchart LR
     keycloak["<b>Keycloak</b><br/>Сервер аутентификации и авторизации<br/>(SSO, OIDC)"]
     grafana["<b>Grafana</b><br/>Мониторинг: метрики, логи и дашборды"]
 
-    engineer -- "Управление и мониторинг платформы, команды<br/>роутерам · HTTP/REST, gRPC (сервисный JWT), UI" --> iot_platform
+    engineer -- "Вход, карточка устройства, события и обновление агента<br/>· Публичный HTTPS API, серверная сессия" --> iot_platform
     device -- "Телеметрия · MQTT/HTTP" --> iot_platform
-    router -- "Опрос команд и результат · gRPC (HTTP/2), подпись HMAC" --> iot_platform
+    router -- "Опрос, поток команд и результат · приватный gRPC, HMAC" --> iot_platform
     engineer -- "Просмотр метрик и логов, оповещения<br/>о зависших командах · HTTP (dashboards)" --> grafana
-    iot_platform -- "Запрос токена / проверка JWT · OIDC" --> keycloak
+    iot_platform -- "Серверный вход, refresh, logout, сервисные токены и JWKS · OIDC" --> keycloak
     iot_platform -- "Экспорт метрик и логов · Mimir, Loki" --> grafana
 
     classDef person fill:#08427b,stroke:#052e56,color:#fff

@@ -1,0 +1,31 @@
+flowchart LR
+    O["api-orchestrator"]
+    KC["Keycloak JWKS"]
+    subgraph ES["event-service · Spring Boot MVC"]
+        S["JWT: issuer, audience, клиент и роль"]
+        API["REST · сгенерированный OpenAPI<br/>Problem Details"]
+        R["Чтение · период, лимит и курсор"]
+        W["Создание · источник из JWT<br/>аудит без снимка"]
+        SQL["JDBC · параметры и лимиты чтения"]
+        P["Kafka producer · DeviceEvent<br/>202 только после ack"]
+        S --> API
+        API --> R --> SQL
+        API --> W --> P
+    end
+    O -->|"Сервисный JWT"| S
+    S -.-> KC
+    SQL --> CH[("ClickHouse · SELECT")]
+    P --> K[/"Kafka: events"/]
+    subgraph C["events-collector-service · единственный писатель истории"]
+        V["Валидация DeviceEvent<br/>для AGENT_UPDATE_ACCEPTED требовать sourceSystem = api-orchestrator"] --> F{"Тип — AGENT_UPDATE_ACCEPTED?"}
+        F -->|"да"| AF{"sourceSystem = api-orchestrator?"}
+        AF -->|"да"| A["Аудит → только device_events<br/>без device_outbox и DeviceInfo, даже для нового deviceId"]
+        AF -->|"нет"| X["Отклонить как невалидный аудит<br/>FailedEvent; не трактовать как телеметрию"]
+        F -->|"нет, прежняя валидация"| T["Телеметрия → device_events + device_outbox"]
+        T --> Pub["Публикатор outbox"]
+    end
+    K --> V
+    A -->|"INSERT истории, затем ack Kafka"| CH
+    T -->|"INSERT обеих записей, затем ack Kafka"| CH
+    Pub -->|"DeviceInfo только для телеметрии"| DK[/"Kafka: devices"/]
+    P -.-> SR["Schema Registry · без авторегистрации"]

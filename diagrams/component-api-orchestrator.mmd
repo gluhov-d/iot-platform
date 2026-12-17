@@ -1,0 +1,30 @@
+flowchart LR
+    Browser["Браузер · HTTPS и cookie"]
+    subgraph O["api-orchestrator · WebFlux"]
+        Web["Входной адаптер · OpenAPI / Problem Details<br/>сессия, Origin, CSRF, роли и общий срок HTTP"]
+        Gate{"Запуск: лимит по sub в Redis?"}
+        Gate -->|"превышен"| Too["429 + Retry-After<br/>до UpdateAccepted"]
+        Web -->|"запуск"| Gate
+        Worker["Обработчик Axon · свой срок шага<br/>traceparent из журнала"]
+        subgraph Core["Домен · без Spring, Axon и DTO клиентов"]
+            U["Вход, чтение и обновление"] --> P["Асинхронные порты"]
+        end
+        Web -->|"вход и чтение"| U
+        Gate -->|"разрешён"| U
+        Worker --> U
+        P --> K["Keycloak · WebClient<br/>bulkhead N-K → circuit breaker CB-K → повторы только чтения → timeout K"]
+        P --> D["device-service policy · bulkhead N-D → CB-D → retry только чтения → timeout D<br/>тайм-аут ≤ остатка бюджета; синхронный client уходит с event loop<br/>в ограниченный пул D"]
+        P --> E["event-service policy · bulkhead N-E → CB-E → retry только чтения → timeout E<br/>тайм-аут ≤ остатка бюджета; синхронный client уходит с event loop<br/>в ограниченный пул E"]
+        P --> R["router-manager policy · bulkhead N-R → CB-R → retry только чтения → deadline R<br/>gRPC async; шаг саги имеет собственный бюджет"]
+        P --> Store["Reactive Redis и Axon future"]
+    end
+    Browser --> Web
+    K --> KC["Keycloak · login, refresh, logout,<br/>JWKS и client credentials · timeout K ≤ остатка бюджета"]
+    D --> DS["device-service · синхронный HTTP client"]
+    E --> ES["event-service · синхронный HTTP client"]
+    R --> RM["router-manager · опубликованные protos"]
+    Gate -->|"проверка"| RD[("Redis master · сессии и лимиты")]
+    Store --> RD
+    Store --> AX[("Axon Server · журнал операции")]
+    AX --> Worker
+    Worker --> PG[("PostgreSQL · TokenStore: позиция и claim")]

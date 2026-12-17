@@ -1,0 +1,47 @@
+sequenceDiagram
+    actor U as Пользователь
+    participant O as api-orchestrator
+    participant R as Redis
+    participant K as Keycloak
+    U->>O: POST session по HTTPS, Origin и логин/пароль
+    O->>O: Origin и валидация входа
+    break Невалидный вход или Origin
+        O-->>U: 400 или 403
+    end
+    O->>R: Общие лимиты по IP и аккаунту
+    break Лимит или Redis недоступен
+        O-->>U: 429 либо 503
+    end
+    O->>K: Direct Access Grant учебного клиента
+    break Учётные данные отклонены или Keycloak недоступен
+        O-->>U: 401 либо 503, без cookie
+    end
+    K-->>O: Access и refresh
+    O->>O: Проверить JWT, создать случайный session ID и CSRF
+    O->>O: fingerprint = SHA-256 нормализованной пары<br/>семейство браузера и семейство ОС из User-Agent, без IP и версий
+    Note over U,O: Проверять при каждом запросе. Смена семейства или нет признака → 401,<br/>повторный вход с корректным User-Agent. Обновление версии не мешает.
+    O->>R: По hash(session ID) и fingerprint сохранить зашифрованные токены, поколение и TTL
+    break Запись сессии не подтверждена
+        O-->>U: 503, без cookie
+    end
+    R-->>O: Запись подтверждена
+    O-->>U: 200, __Host-session, HttpOnly, Secure, SameSite=Strict, Path=/, без Domain<br/>CSRF в теле, без JWT
+    U->>O: POST /api/v1/session/logout, cookie, Origin и X-CSRF-Token
+    O->>O: Проверить сессию, Origin и CSRF
+    O->>R: Атомарно получить данные для logout и удалить сессию
+    break Redis не подтвердил удаление
+        O-->>U: 503, не подтверждать выход
+    end
+    R-->>O: Данные удалённой сессии
+    Note over O,R: После удаления сессии прежняя аренда refresh не даёт права записи
+    opt Запоздал ответ refresh
+        O->>R: CAS существующей сессии по поколению и владельцу аренды
+        R-->>O: Записи нет, не создавать заново
+    end
+    O->>K: Завершить сессию Keycloak по refresh token
+    alt Удалённый выход подтверждён
+        K-->>O: Сессия завершена
+        O-->>U: 204, __Host-session Max-Age=0, Path=/, Secure, HttpOnly, SameSite=Strict
+    else Удалённый выход не подтверждён
+        O-->>U: 503 REMOTE_LOGOUT_UNCONFIRMED, та же cookie с Max-Age=0
+    end
