@@ -6,7 +6,7 @@ info:
     и отвечает `202 Accepted` после подтверждения брокера; применяет её device-collector-service.
     Чтение — из модели чтения (Redis, реплики шардов), согласовано в конечном счёте.
     Доступ — только сервисные токены Keycloak (client credentials), аудитория `device-service`.
-  version: 1.0.0
+  version: 1.1.0
 servers:
   - url: http://localhost:8105
     description: Локальный стенд (первый экземпляр)
@@ -111,14 +111,86 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /api/v1/devices/{deviceId}/agent-version-changes:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      tags: [devices]
+      operationId: requestAgentVersionChange
+      summary: Изменить желаемую версию агента
+      description: |
+        Публикует DeviceInfo с operation=UNKNOWN и agentVersionChange. 202 означает только подтверждение Kafka;
+        при неизвестном исходе используйте GET с теми же deviceId и stepId для сверки.
+        SET требует targetVersion, RESTORE не принимает версию — её определяет владелец по журналу.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentVersionChangeRequest'
+      responses:
+        '202':
+          description: Kafka подтвердила публикацию команды
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentVersionChangeAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: Публикация отклонена или её результат неизвестен; запись не следует повторять вслепую
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/devices/{deviceId}/agent-version-changes/{stepId}:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+      - name: stepId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:-]+$'
+    get:
+      tags: [devices]
+      operationId: getAgentVersionChange
+      summary: Прочитать исход изменения версии из журнала
+      description: |
+        Читает первичный журнал device_agent_changes через Proxy; 404 означает, что запись пока не наблюдается,
+        а не окончательный отказ. Маршрут не использует кэш/реплику и не выполняет запись.
+      responses:
+        '200':
+          description: Подтверждённый исход команды владельца записи
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentVersionChangeResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 components:
   securitySchemes:
     serviceToken:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Access token Keycloak (realm iot-platform), полученный по client credentials. Роли клиента
-        device-service — devices.read (GET), devices.write (POST, PUT, DELETE).
+      description: |
+        Устройство: devices.read (GET), devices.write (POST, PUT, DELETE). Изменение версии агента:
+        devices.agent.read (GET результата), devices.agent.write (POST команды).
   parameters:
     DeviceId:
       name: deviceId
@@ -321,6 +393,65 @@ components:
           type: integer
           format: int64
           description: Номер изменения записи у владельца данных; растёт с каждым применённым изменением
+    AgentVersionChangeRequest:
+      type: object
+      required: [stepId, operationId, action]
+      properties:
+        stepId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:-]+$'
+        operationId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9._:-]+$'
+        action:
+          type: string
+          enum: [SET, RESTORE]
+        targetVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'
+          description: Обязательно только для SET; RESTORE всегда восстанавливает исходную версию из журнала владельца.
+    AgentVersionChangeAccepted:
+      type: object
+      required: [deviceId, operationId, stepId, action, acceptedAt]
+      properties:
+        deviceId:
+          $ref: '#/components/schemas/DeviceId'
+        operationId:
+          type: string
+        stepId:
+          type: string
+        action:
+          type: string
+          enum: [SET, RESTORE]
+        acceptedAt:
+          type: string
+          format: date-time
+    AgentVersionChangeResult:
+      type: object
+      required: [deviceId, stepId, operationId, result]
+      properties:
+        deviceId:
+          $ref: '#/components/schemas/DeviceId'
+        stepId:
+          type: string
+        operationId:
+          type: string
+        result:
+          type: string
+          enum: [APPLIED, REJECTED]
+        oldVersion:
+          type: string
+          nullable: true
+          description: Версия до подтверждённого SET; null допустим.
+        routerId:
+          type: string
+          description: Привязанный роутер, подтверждённый владельцем записи.
     FieldError:
       type: object
       required: [field, message]
@@ -353,7 +484,9 @@ components:
         code:
           type: string
           enum: [VALIDATION_FAILED, UNAUTHORIZED, SERVICE_TOKEN_REQUIRED, FORBIDDEN, DEVICE_NOT_FOUND,
-                 DEVICE_ALREADY_EXISTS, COMMAND_NOT_ACCEPTED, READ_MODEL_UNAVAILABLE, INTERNAL_ERROR]
+                 DEVICE_ALREADY_EXISTS, COMMAND_NOT_ACCEPTED, COMMAND_OUTCOME_UNKNOWN,
+                 AGENT_VERSION_CHANGE_NOT_OBSERVED, READ_MODEL_UNAVAILABLE,
+                 INTERNAL_ERROR]
         traceId:
           type: string
           example: 4bf92f3577b34da6a3ce929d0e0e4736

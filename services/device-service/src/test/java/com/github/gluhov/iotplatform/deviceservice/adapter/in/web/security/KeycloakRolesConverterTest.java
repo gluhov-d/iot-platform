@@ -36,6 +36,16 @@ class KeycloakRolesConverterTest {
         assertThat(authorities(token(Map.of()))).isEmpty();
     }
 
+    @Test
+    void givenOrchestratorHasReadAndWriteRoles_whenConvert_thenWriteRoleIsNotGranted() {
+        Jwt jwt = token(Map.of(
+                "client_id", "api-orchestrator-internal",
+                "resource_access", Map.of("device-service", Map.of("roles",
+                        java.util.List.of("devices.read", "devices.write")))));
+
+        assertThat(authorities(jwt)).containsExactly("devices.read");
+    }
+
     private Set<String> authorities(Jwt jwt) {
         return converter.convert(jwt).stream()
                 .map(GrantedAuthority::getAuthority)

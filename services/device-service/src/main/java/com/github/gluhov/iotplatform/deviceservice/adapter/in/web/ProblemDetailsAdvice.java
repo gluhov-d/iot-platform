@@ -1,6 +1,8 @@
 package com.github.gluhov.iotplatform.deviceservice.adapter.in.web;
 
+import com.github.gluhov.iotplatform.deviceservice.domain.exception.AgentVersionChangeNotObservedException;
 import com.github.gluhov.iotplatform.deviceservice.domain.exception.CommandNotAcceptedException;
+import com.github.gluhov.iotplatform.deviceservice.domain.exception.CommandOutcomeUnknownException;
 import com.github.gluhov.iotplatform.deviceservice.domain.exception.DeviceAlreadyExistsException;
 import com.github.gluhov.iotplatform.deviceservice.domain.exception.DeviceNotFoundException;
 import com.github.gluhov.iotplatform.deviceservice.domain.exception.ReadModelUnavailableException;
@@ -136,6 +138,23 @@ public class ProblemDetailsAdvice {
                 traceIds.current(), request.getRequestURI(), ex);
         return problem(ErrorCode.COMMAND_NOT_ACCEPTED, ErrorCode.COMMAND_NOT_ACCEPTED.status().value(),
                 "Command not accepted, see traceId", request, null);
+    }
+
+    @ExceptionHandler(CommandOutcomeUnknownException.class)
+    ResponseEntity<Map<String, Object>> handleCommandOutcomeUnknown(CommandOutcomeUnknownException ex,
+                                                                    HttpServletRequest request) {
+        log.error("Исход публикации команды неизвестен, deviceId={}, traceId={}, путь={}", ex.getDeviceId(),
+                traceIds.current(), request.getRequestURI(), ex);
+        return problem(ErrorCode.COMMAND_OUTCOME_UNKNOWN, ErrorCode.COMMAND_OUTCOME_UNKNOWN.status().value(),
+                "Command outcome is unknown; reconcile by stepId, see traceId", request, null);
+    }
+
+    @ExceptionHandler(AgentVersionChangeNotObservedException.class)
+    ResponseEntity<Map<String, Object>> handleAgentChangeNotObserved(AgentVersionChangeNotObservedException ex,
+                                                                     HttpServletRequest request) {
+        return problem(ErrorCode.AGENT_VERSION_CHANGE_NOT_OBSERVED,
+                ErrorCode.AGENT_VERSION_CHANGE_NOT_OBSERVED.status().value(),
+                "Agent version change is not visible yet, see traceId", request, null);
     }
 
     /** Модель чтения недоступна: ответ без подробностей, причина - в логе под тем же traceId. */

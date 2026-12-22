@@ -1,7 +1,10 @@
 package com.github.gluhov.iotplatform.deviceservice.adapter.in.web;
 
+import com.github.gluhov.iotplatform.deviceservice.domain.exception.AgentVersionChangeNotObservedException;
 import com.github.gluhov.iotplatform.deviceservice.domain.exception.DeviceNotFoundException;
+import com.github.gluhov.iotplatform.deviceservice.domain.model.AgentVersionChange;
 import com.github.gluhov.iotplatform.deviceservice.domain.model.DeviceCommand;
+import com.github.gluhov.iotplatform.deviceservice.domain.port.in.AgentVersionChangeUseCase;
 import com.github.gluhov.iotplatform.deviceservice.domain.port.in.GetDeviceUseCase;
 import com.github.gluhov.iotplatform.deviceservice.domain.port.in.ManageDeviceUseCase;
 import org.junit.jupiter.api.Test;
@@ -58,6 +61,42 @@ class DeviceControllerRoutingTest {
 
     @MockitoBean
     private ManageDeviceUseCase manageDeviceUseCase;
+
+    @MockitoBean
+    private AgentVersionChangeUseCase agentVersionChangeUseCase;
+
+    @Test
+    void givenValidAgentVersionChange_whenPost_thenAccepted() throws Exception {
+        when(agentVersionChangeUseCase.submit("dev-1", "step-1", "operation-1", AgentVersionChange.Action.SET,
+                "1.2.3")).thenReturn(new AgentVersionChange("dev-1", "operation-1", "step-1",
+                AgentVersionChange.Action.SET, "1.2.3", Instant.EPOCH));
+
+        mockMvc.perform(post("/api/v1/devices/dev-1/agent-version-changes").contentType(APPLICATION_JSON)
+                        .content("{\"stepId\":\"step-1\",\"operationId\":\"operation-1\","
+                                + "\"action\":\"SET\",\"targetVersion\":\"1.2.3\"}"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.action").value("SET"))
+                .andExpect(jsonPath("$.stepId").value("step-1"));
+    }
+
+    @Test
+    void givenRestoreWithTargetVersion_whenPost_thenBadRequestWithoutPublish() throws Exception {
+        mockMvc.perform(post("/api/v1/devices/dev-1/agent-version-changes").contentType(APPLICATION_JSON)
+                        .content("{\"stepId\":\"step-1\",\"operationId\":\"operation-1\","
+                                + "\"action\":\"RESTORE\",\"targetVersion\":\"1.2.3\"}"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(agentVersionChangeUseCase);
+    }
+
+    @Test
+    void givenUnobservedStep_whenGet_thenNotFoundProblem() throws Exception {
+        when(agentVersionChangeUseCase.find("dev-1", "step-1"))
+                .thenThrow(new AgentVersionChangeNotObservedException("dev-1", "step-1"));
+
+        mockMvc.perform(get("/api/v1/devices/dev-1/agent-version-changes/step-1"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("AGENT_VERSION_CHANGE_NOT_OBSERVED"));
+    }
 
     @Test
     void givenUnknownDevice_whenGet_thenNotFoundProblem() throws Exception {

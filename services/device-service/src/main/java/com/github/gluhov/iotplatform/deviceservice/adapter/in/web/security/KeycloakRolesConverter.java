@@ -31,8 +31,13 @@ public class KeycloakRolesConverter implements Converter<Jwt, Collection<Granted
         }
         List<GrantedAuthority> authorities = new ArrayList<>();
         for (Object role : roles) {
+            if (ServiceAccountValidator.ORCHESTRATOR.equals(jwt.getClaimAsString("client_id"))
+                    && !List.of(SecurityConfig.DEVICES_READ, SecurityConfig.AGENT_READ, SecurityConfig.AGENT_WRITE).contains(role)) {
+                continue;
+            }
             authorities.add(new SimpleGrantedAuthority(String.valueOf(role)));
         }
         return authorities;
     }
+
 }

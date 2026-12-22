@@ -57,8 +57,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_EXTRA_DBS: ${POSTGRES_EXTRA_DBS}
       PGDATA: /var/lib/postgresql/data/pgdata
-    ports:
-      - "${POSTGRES_PORT}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       # Только файлы первичной инициализации: скрипт router-manager-db-init.sh не должен выполняться образом postgres
@@ -137,8 +135,6 @@ services:
       REDIS_SELF_IP: ${REDIS_MASTER_IP}
       # Запасная роль: первый старт стенда, пока Sentinel не поднят
       REDIS_DEFAULT_ROLE: master
-    ports:
-      - "${REDIS_PORT}:6379"
     volumes:
       - redis-data:/data
       - ./config/redis/redis-entrypoint.sh:/opt/init/redis-entrypoint.sh:ro
@@ -245,9 +241,6 @@ services:
       BACKUP_CLICKHOUSE_S3_URL: "http://minio:9000/${MINIO_BUCKET_BACKUPS}/clickhouse/"
       BACKUP_CLICKHOUSE_S3_ACCESS_KEY: ${BACKUP_CLICKHOUSE_S3_ACCESS_KEY}
       BACKUP_CLICKHOUSE_S3_SECRET_KEY: ${BACKUP_CLICKHOUSE_S3_SECRET_KEY}
-    ports:
-      - "${CLICKHOUSE_HTTP_PORT}:8123"
-      - "${CLICKHOUSE_NATIVE_PORT}:9000"
     volumes:
       - clickhouse-data:/var/lib/clickhouse
       # 01-schema.sh выполняется entrypoint-ом только на пустом томе
@@ -286,6 +279,8 @@ services:
       CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE}
       CLICKHOUSE_USER: ${CLICKHOUSE_USERNAME}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      EVENTS_CLICKHOUSE_USERNAME: ${EVENTS_CLICKHOUSE_USERNAME}
+      EVENTS_CLICKHOUSE_PASSWORD: ${EVENTS_CLICKHOUSE_PASSWORD}
     volumes:
       - ./init/clickhouse:/opt/init/clickhouse:ro
     entrypoint: ["/bin/bash", "-c"]
@@ -329,8 +324,6 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: "-Xms512m -Xmx1g"
-    ports:
-      - "${KAFKA_EXTERNAL_PORT}:${KAFKA_EXTERNAL_PORT}"
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
@@ -385,8 +378,6 @@ services:
       # Умолчание для subject без своего режима; у subject платформы режим задаёт schema-register
       SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL: full_transitive
       SCHEMA_REGISTRY_HEAP_OPTS: "-Xms256m -Xmx512m"
-    ports:
-      - "${SCHEMA_REGISTRY_PORT}:${SCHEMA_REGISTRY_PORT}"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:${SCHEMA_REGISTRY_PORT}/subjects >/dev/null || exit 1"]
       interval: 15s
@@ -470,9 +461,6 @@ services:
       # Alloy поднимается профилем observability; без него трейсы просто не доставляются
       MANAGEMENT_OTLP_ENDPOINT: "http://alloy:4320/v1/traces"
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
-    ports:
-      # Диапазон, а не один порт: при --scale каждая реплика получает свой порт
-      - "${EVENTS_COLLECTOR_PORTS}:8080"
     healthcheck:
       # В образе JRE не гарантированы curl/wget - HTTP-запрос через /dev/tcp в bash
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET /actuator/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; grep -q '\"status\":\"UP\"' <&3"]
@@ -700,9 +688,9 @@ services:
       SHARD_READER_PASSWORD: ${SHARD_READER_PASSWORD}
       DEVICES_READ_DB_USER: ${DEVICES_READ_DB_USER}
       DEVICES_READ_DB_PASSWORD: ${DEVICES_READ_DB_PASSWORD}
+      DEVICES_JOURNAL_DB_USER: ${DEVICES_JOURNAL_DB_USER}
+      DEVICES_JOURNAL_DB_PASSWORD: ${DEVICES_JOURNAL_DB_PASSWORD}
     entrypoint: ["/bin/bash", "/opt/init/render-config.sh"]
-    ports:
-      - "${SHARDING_PROXY_PORT}:3307"
     volumes:
       - ./config/shardingsphere:/opt/init/conf:ro
       - ./config/shardingsphere/render-config.sh:/opt/init/render-config.sh:ro
@@ -786,9 +774,6 @@ services:
       # Alloy поднимается профилем observability; без него трейсы просто не доставляются
       MANAGEMENT_OTLP_ENDPOINT: "http://alloy:4320/v1/traces"
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
-    ports:
-      # Диапазон, а не один порт: при --scale каждая реплика получает свой порт
-      - "${DEVICE_COLLECTOR_PORTS}:8080"
     healthcheck:
       test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET /actuator/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; grep -q '\"status\":\"UP\"' <&3" ]
       interval: 10s
@@ -851,6 +836,9 @@ services:
       DEVICES_READ_DB_URL: ${DEVICES_READ_DB_URL}
       DEVICES_READ_DB_USER: ${DEVICES_READ_DB_USER}
       DEVICES_READ_DB_PASSWORD: ${DEVICES_READ_DB_PASSWORD}
+      DEVICES_JOURNAL_DB_URL: ${DEVICES_JOURNAL_DB_URL}
+      DEVICES_JOURNAL_DB_USER: ${DEVICES_JOURNAL_DB_USER}
+      DEVICES_JOURNAL_DB_PASSWORD: ${DEVICES_JOURNAL_DB_PASSWORD}
       DEVICES_READ_DB_POOL_CONNECTION_TIMEOUT_MS: ${DEVICES_READ_DB_POOL_CONNECTION_TIMEOUT_MS}
       DEVICES_READ_DB_INIT_FAIL_TIMEOUT_MS: ${DEVICES_READ_DB_INIT_FAIL_TIMEOUT_MS}
       DEVICE_CACHE_TTL: ${DEVICE_CACHE_TTL}
@@ -872,9 +860,6 @@ services:
       # Management-порт: технические точки без токена; порт не публикуется на хост (ports ниже - только API)
       DEVICE_SERVICE_MANAGEMENT_PORT: ${DEVICE_SERVICE_MANAGEMENT_PORT}
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
-    ports:
-      # Диапазон, а не один порт: каждая реплика получает свой порт хоста
-      - "${DEVICE_SERVICE_PORTS}:8080"
     healthcheck:
       # Liveness: проверяет, что процесс отвечает, а не состояние зависимостей (их проверяет readiness); порт - management
       test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${DEVICE_SERVICE_MANAGEMENT_PORT}; printf 'GET /actuator/health/liveness HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; grep -q '\"status\":\"UP\"' <&3" ]
@@ -906,8 +891,6 @@ services:
       replicas: 2
     depends_on:
       db-migrator-router-manager:
-        condition: service_completed_successfully
-      protos-publish:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
@@ -970,9 +953,6 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT}
       OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME}
       LOG_LEVEL: ${LOG_LEVEL}
-    ports:
-      # Диапазон, а не один порт: каждая реплика получает свой порт хоста
-      - "${ROUTER_MANAGER_PORTS}:${ROUTER_MANAGER_GRPC_PORT}"
     healthcheck:
       test: ["CMD", "/app/router-manager", "healthcheck"]
       interval: 10s
@@ -1075,9 +1055,6 @@ services:
       # Alloy поднимается профилем observability; без него трейсы просто не доставляются
       MANAGEMENT_OTLP_ENDPOINT: "http://alloy:4320/v1/traces"
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
-    ports:
-      # Диапазон, а не один порт: при нескольких экземплярах каждый получает свой порт хоста
-      - "${FAILED_EVENTS_PROCESSOR_PORTS}:8080"
     healthcheck:
       # Liveness: процесс отвечает; состояние Kafka и MinIO не проверяется (при сбое MinIO процессор повторяет запись, а не перезапускается)
       test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET /actuator/health/liveness HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; grep -q '\"status\":\"UP\"' <&3" ]
@@ -1111,8 +1088,6 @@ services:
       # Конфигурация только из переменных окружения, без правки через интерфейс
       DYNAMIC_CONFIG_ENABLED: "false"
       JAVA_OPTS: "-Xms128m -Xmx384m"
-    ports:
-      - "${KAFKA_UI_PORT}:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- -T 3 http://127.0.0.1:8080/actuator/health | grep -q '\"status\":\"UP\"'"]
       interval: 15s
@@ -1134,8 +1109,6 @@ services:
       # По умолчанию Nexus берет до 2,7 ГБ кучи; для контрактов хватает 1 ГБ.
       # userRoot - из исходного значения переменной в образе
       INSTALL4J_ADD_VM_PARAMS: "-Xms512m -Xmx1g -XX:MaxDirectMemorySize=512m -Djava.util.prefs.userRoot=/nexus-data/javaprefs"
-    ports:
-      - "${NEXUS_PORT}:8081"
     volumes:
       - nexus-data:/nexus-data
     healthcheck:
@@ -1179,6 +1152,7 @@ services:
   # Сервисы собираются только после неё: их сборка берёт avros из Nexus с явной версией
   # ---------------------------------------------------------------------------
   avros-publish:
+    profiles: [publish]
     build:
       context: ..
       dockerfile: avros/Dockerfile
@@ -1216,8 +1190,6 @@ services:
     restart: "no"
     logging: *default-logging
     depends_on:
-      avros-publish:
-        condition: service_completed_successfully
       schema-registry:
         condition: service_healthy
     environment:
@@ -1235,6 +1207,7 @@ services:
   # ошибка. Сервисы собираются с явной версией из Nexus после неё. Schema Registry для protos не нужна
   # ---------------------------------------------------------------------------
   protos-publish:
+    profiles: [publish]
     build:
       context: ..
       dockerfile: protos/Dockerfile
@@ -1264,9 +1237,6 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
       MINIO_PROMETHEUS_AUTH_TYPE: public
-    ports:
-      - "${MINIO_API_PORT}:9000"
-      - "${MINIO_CONSOLE_PORT}:9001"
     volumes:
       - minio-data:/data
     healthcheck:
@@ -1401,7 +1371,7 @@ services:
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
       KC_DB: dev-file
       KC_HTTP_ENABLED: "true"
-      KC_HOSTNAME: "http://localhost:${KEYCLOAK_PORT}"
+      KC_HOSTNAME: ${KEYCLOAK_BASE_URL}
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HOSTNAME_STRICT: "false"
       KC_LOG_CONSOLE_OUTPUT: json
@@ -1410,9 +1380,9 @@ services:
       DEVICE_SERVICE_READER_SECRET: ${DEVICE_SERVICE_READER_SECRET}
       ROUTER_MANAGER_CONSUMER_SECRET: ${ROUTER_MANAGER_CONSUMER_SECRET}
       ROUTER_MANAGER_READER_SECRET: ${ROUTER_MANAGER_READER_SECRET}
+      KEYCLOAK_ORCHESTRATOR_BFF_SECRET: ${KEYCLOAK_ORCHESTRATOR_BFF_SECRET}
+      KEYCLOAK_ORCHESTRATOR_INTERNAL_SECRET: ${KEYCLOAK_ORCHESTRATOR_INTERNAL_SECRET}
       JAVA_OPTS_APPEND: "-Xms256m -Xmx768m"
-    ports:
-      - "${KEYCLOAK_PORT}:8080"
     volumes:
       - ./config/keycloak/iot-platform-realm.json:/opt/keycloak/data/import/iot-platform-realm.json:ro
     healthcheck:
@@ -1422,6 +1392,29 @@ services:
       timeout: 10s
       retries: 15
       start_period: 60s
+    networks: [iot-net]
+
+  keycloak-provision:
+    image: python:3.13.5-alpine
+    restart: "no"
+    logging: *default-logging
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      KEYCLOAK_BASE_URL: ${KEYCLOAK_BASE_URL}
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KEYCLOAK_ORCHESTRATOR_BFF_SECRET: ${KEYCLOAK_ORCHESTRATOR_BFF_SECRET}
+      KEYCLOAK_ORCHESTRATOR_INTERNAL_SECRET: ${KEYCLOAK_ORCHESTRATOR_INTERNAL_SECRET}
+      KEYCLOAK_TEST_READER_USERNAME: ${KEYCLOAK_TEST_READER_USERNAME}
+      KEYCLOAK_TEST_READER_PASSWORD: ${KEYCLOAK_TEST_READER_PASSWORD}
+      KEYCLOAK_TEST_UPDATER_USERNAME: ${KEYCLOAK_TEST_UPDATER_USERNAME}
+      KEYCLOAK_TEST_UPDATER_PASSWORD: ${KEYCLOAK_TEST_UPDATER_PASSWORD}
+    volumes:
+      - ./scripts/keycloak-provision-realm.py:/opt/keycloak-provision-realm.py:ro
+      - ./config/keycloak/iot-platform-realm.json:/opt/iot-platform-realm.json:ro
+    entrypoint: ["python3", "/opt/keycloak-provision-realm.py"]
     networks: [iot-net]
 
   # ---------------------------------------------------------------------------
@@ -1444,8 +1437,6 @@ services:
       DB_VALIDATE_ON_BORROW: "true"
       WAIT_FOR: "postgres:5432"
       JAVA_OPTS: "-Xms256m -Xmx768m"
-    ports:
-      - "${CAMUNDA_PORT}:8080"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8080/engine-rest/engine || exit 1"]
       interval: 15s
@@ -1476,8 +1467,6 @@ services:
       DATA_SOURCE_USER: ${POSTGRES_USER}
       DATA_SOURCE_PASS: ${POSTGRES_PASSWORD}
       PG_EXPORTER_AUTO_DISCOVER_DATABASES: "true"
-    ports:
-      - "${POSTGRES_EXPORTER_PORT}:9187"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- -T 3 http://127.0.0.1:9187/metrics | grep -q '^pg_up 1'"]
       interval: 20s
@@ -1552,8 +1541,6 @@ services:
       kafka:
         condition: service_healthy
     command: ["--kafka.server=kafka:${KAFKA_INTERNAL_PORT}", "--kafka.version=3.9.0", "--web.listen-address=:9308"]
-    ports:
-      - "${KAFKA_EXPORTER_PORT}:9308"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- -T 3 http://127.0.0.1:9308/metrics | grep -q '^kafka_brokers [1-9]'"]
       interval: 30s
@@ -1613,8 +1600,6 @@ services:
       LOKI_S3_ACCESS_KEY: ${LOKI_S3_ACCESS_KEY}
       LOKI_S3_SECRET_KEY: ${LOKI_S3_SECRET_KEY}
       LOKI_RETENTION_PERIOD: ${LOKI_RETENTION_PERIOD}
-    ports:
-      - "${LOKI_PORT}:3100"
     volumes:
       - ./config/loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
       - loki-data:/loki
@@ -1645,10 +1630,6 @@ services:
       TEMPO_S3_ACCESS_KEY: ${TEMPO_S3_ACCESS_KEY}
       TEMPO_S3_SECRET_KEY: ${TEMPO_S3_SECRET_KEY}
       TEMPO_BLOCK_RETENTION: ${TEMPO_BLOCK_RETENTION}
-    ports:
-      - "${TEMPO_HTTP_PORT}:3200"
-      - "${TEMPO_OTLP_GRPC_PORT}:4317"
-      - "${TEMPO_OTLP_HTTP_PORT}:4318"
     volumes:
       - ./config/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempo-data:/var/tempo
@@ -1692,8 +1673,6 @@ services:
       - "--storage.path=/var/lib/alloy/data"
       - "/etc/alloy/config.alloy"
     user: "0"
-    ports:
-      - "${ALLOY_PORT}:12345"
     volumes:
       - ./config/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -1730,8 +1709,6 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_FEATURE_TOGGLES_ENABLE: traceQLEditor
-    ports:
-      - "${GRAFANA_PORT}:3000"
     volumes:
       - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
@@ -1744,13 +1721,207 @@ services:
       start_period: 30s
     networks: [iot-net]
 
+  # Единственный пользовательский API; все downstream-вызовы остаются во внутренней сети.
+  api-orchestrator:
+    build:
+      context: ..
+      dockerfile: services/api-orchestrator/Dockerfile
+      args:
+        NEXUS_URL: "http://host.docker.internal:${NEXUS_PORT}"
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+    image: iot-platform/api-orchestrator:${API_ORCHESTRATOR_IMAGE_TAG}
+    <<: *default-restart
+    logging: *default-logging
+    depends_on:
+      keycloak-provision:
+        condition: service_completed_successfully
+      redis-sentinel-1:
+        condition: service_healthy
+      redis-sentinel-2:
+        condition: service_healthy
+      redis-sentinel-3:
+        condition: service_healthy
+      axon-server:
+        condition: service_healthy
+      saga-postgres:
+        condition: service_healthy
+      device-service:
+        condition: service_started
+      event-service:
+        condition: service_started
+    environment:
+      SERVER_PORT: 8080
+      SERVER_SSL_ENABLED: "true"
+      SERVER_SSL_CERTIFICATE: file:/run/tls/server.crt
+      SERVER_SSL_CERTIFICATE_PRIVATE_KEY: file:/run/tls/server.key
+      MANAGEMENT_SERVER_PORT: 8081
+      SPRING_APPLICATION_NAME: api-orchestrator
+      MANAGEMENT_TRACING_SAMPLING_PROBABILITY: ${ORCHESTRATION_TRACE_PROBABILITY}
+      MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: http://alloy:4320/v1/traces
+      MANAGEMENT_OTLP_METRICS_EXPORT_ENABLED: "false"
+      MANAGEMENT_LOGGING_EXPORT_OTLP_ENABLED: "false"
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: logstash
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,prometheus
+      SAGA_REVIEW_INTERVAL: ${API_ORCHESTRATOR_SAGA_REVIEW_INTERVAL}
+      MANAGEMENT_SERVER_SSL_ENABLED: "false"
+      AXON_AXONSERVER_ENABLED: "false"
+      SESSION_ISSUER: ${KEYCLOAK_ISSUER_URI}
+      SESSION_CLIENT_ID: api-orchestrator-bff
+      SESSION_CLIENT_SECRET: ${KEYCLOAK_ORCHESTRATOR_BFF_SECRET}
+      SESSION_ORIGIN: ${API_ORCHESTRATOR_ORIGIN}
+      SESSION_KEY: ${API_ORCHESTRATOR_SESSION_KEY}
+      SESSION_TIMEOUT: ${API_ORCHESTRATOR_SESSION_TIMEOUT}
+      SESSION_TTL: ${API_ORCHESTRATOR_SESSION_TTL}
+      SESSION_REFRESH_SKEW: ${API_ORCHESTRATOR_SESSION_REFRESH_SKEW}
+      SESSION_LEASE: ${API_ORCHESTRATOR_SESSION_LEASE}
+      INTERNAL_CLIENT_ID: api-orchestrator-internal
+      INTERNAL_CLIENT_SECRET: ${KEYCLOAK_ORCHESTRATOR_INTERNAL_SECRET}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      SPRING_DATA_REDIS_TIMEOUT: ${REDIS_TIMEOUT}
+      SPRING_DATA_REDIS_SENTINEL_MASTER: ${REDIS_SENTINEL_MASTER}
+      SPRING_DATA_REDIS_SENTINEL_NODES: ${REDIS_SENTINEL_NODES}
+      DOWNSTREAM_DEVICE_URL: http://device-service:8080
+      DOWNSTREAM_EVENT_URL: http://event-service:8080
+      ROUTER_MANAGER_GRPC_TARGET: dns:///router-manager:${ROUTER_MANAGER_GRPC_PORT}
+      ROUTER_MANAGER_GRPC_DEADLINE: ${API_ORCHESTRATOR_ROUTER_GRPC_DEADLINE}
+      SAGA_ENABLED: ${API_ORCHESTRATOR_SAGA_ENABLED}
+      SAGA_AXON_CLIENT_ID: ${API_ORCHESTRATOR_AXON_CLIENT_ID}
+      SAGA_AXON_COMPONENT_NAME: ${API_ORCHESTRATOR_AXON_COMPONENT_NAME}
+      SAGA_AXON_HOST: axon-server
+      SAGA_AXON_PORT: ${AXON_SERVER_PORT}
+      SAGA_AXON_CONTEXT: ${API_ORCHESTRATOR_AXON_CONTEXT}
+      SAGA_AXON_TIMEOUT: ${API_ORCHESTRATOR_AXON_TIMEOUT}
+      SAGA_POSTGRES_URL: jdbc:postgresql://saga-postgres:5432/${SAGA_POSTGRES_DB}
+      SAGA_POSTGRES_USERNAME: ${SAGA_POSTGRES_USER}
+      SAGA_POSTGRES_PASSWORD: ${SAGA_POSTGRES_PASSWORD}
+      SAGA_PAGE_SIZE: ${API_ORCHESTRATOR_SAGA_PAGE_SIZE}
+      SAGA_SCHEDULER_INTERVAL: ${API_ORCHESTRATOR_SAGA_SCHEDULER_INTERVAL}
+      SAGA_DEADLINE: ${API_ORCHESTRATOR_SAGA_DEADLINE}
+      ORCHESTRATOR_RATE_WINDOW: ${API_ORCHESTRATOR_RATE_WINDOW}
+      ORCHESTRATOR_RATE_IP_LIMIT: ${API_ORCHESTRATOR_RATE_IP_LIMIT}
+      ORCHESTRATOR_RATE_ACCOUNT_LIMIT: ${API_ORCHESTRATOR_RATE_ACCOUNT_LIMIT}
+      ORCHESTRATOR_RATE_START_LIMIT: ${API_ORCHESTRATOR_RATE_START_LIMIT}
+      ORCHESTRATOR_RESILIENCE_DEADLINE: ${API_ORCHESTRATOR_RESILIENCE_DEADLINE}
+      ORCHESTRATOR_RESILIENCE_RESERVE: ${API_ORCHESTRATOR_RESILIENCE_RESERVE}
+      ORCHESTRATOR_RESILIENCE_BACKGROUND_BUDGET: ${API_ORCHESTRATOR_RESILIENCE_BACKGROUND_BUDGET}
+      ORCHESTRATOR_RESILIENCE_ATTEMPT_TIMEOUT: ${API_ORCHESTRATOR_RESILIENCE_ATTEMPT_TIMEOUT}
+      ORCHESTRATOR_RESILIENCE_CONCURRENCY: ${API_ORCHESTRATOR_RESILIENCE_CONCURRENCY}
+      ORCHESTRATOR_RESILIENCE_WINDOW_SIZE: ${API_ORCHESTRATOR_RESILIENCE_WINDOW_SIZE}
+      ORCHESTRATOR_RESILIENCE_FAILURE_THRESHOLD: ${API_ORCHESTRATOR_RESILIENCE_FAILURE_THRESHOLD}
+      ORCHESTRATOR_RESILIENCE_OPEN_DURATION: ${API_ORCHESTRATOR_RESILIENCE_OPEN_DURATION}
+      ORCHESTRATOR_RESILIENCE_MAX_ATTEMPTS: ${API_ORCHESTRATOR_RESILIENCE_MAX_ATTEMPTS}
+      ORCHESTRATOR_RESILIENCE_RETRY_BASE: ${API_ORCHESTRATOR_RESILIENCE_RETRY_BASE}
+      ORCHESTRATOR_RESILIENCE_JITTER: ${API_ORCHESTRATOR_RESILIENCE_JITTER}
+      MANAGEMENT_OTLP_ENDPOINT: http://alloy:4320/v1/traces
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
+    volumes:
+      - ${API_ORCHESTRATOR_TLS_DIR}:/run/tls:ro
+    ports:
+      - "${API_ORCHESTRATOR_PORT}:8080"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081; printf 'GET /actuator/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; grep -q '\"status\":\"UP\"' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    networks: [iot-net]
+
+  event-service:
+    build:
+      context: ..
+      dockerfile: services/event-service/Dockerfile
+      args:
+        NEXUS_URL: "http://host.docker.internal:${NEXUS_PORT}"
+      extra_hosts:
+        - "host.docker.internal:host-gateway"
+    image: iot-platform/event-service:${EVENT_SERVICE_IMAGE_TAG}
+    <<: *default-restart
+    logging: *default-logging
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      schema-registry:
+        condition: service_healthy
+      clickhouse-init:
+        condition: service_completed_successfully
+      keycloak-provision:
+        condition: service_completed_successfully
+    environment:
+      SERVER_PORT: 8080
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:${KAFKA_INTERNAL_PORT}"
+      SCHEMA_REGISTRY_URL: "http://schema-registry:${SCHEMA_REGISTRY_PORT}"
+      EVENT_KAFKA_MAX_BLOCK_MS: ${EVENT_KAFKA_MAX_BLOCK_MS}
+      SPRING_APPLICATION_NAME: event-service
+      MANAGEMENT_TRACING_SAMPLING_PROBABILITY: ${ORCHESTRATION_TRACE_PROBABILITY}
+      MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: http://alloy:4320/v1/traces
+      MANAGEMENT_OTLP_METRICS_EXPORT_ENABLED: "false"
+      MANAGEMENT_LOGGING_EXPORT_OTLP_ENABLED: "false"
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: logstash
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,prometheus
+      EVENT_KAFKA_DELIVERY_TIMEOUT_MS: ${EVENT_KAFKA_DELIVERY_TIMEOUT_MS}
+      EVENT_KAFKA_REQUEST_TIMEOUT_MS: ${EVENT_KAFKA_REQUEST_TIMEOUT_MS}
+      EVENTS_TOPIC: ${KAFKA_EVENTS_TOPIC}
+      EVENTS_PUBLISH_TIMEOUT: ${EVENTS_PUBLISH_TIMEOUT}
+      EVENTS_CURSOR_KEY: ${EVENTS_CURSOR_KEY}
+      EVENTS_DEFAULT_LIMIT: ${EVENTS_DEFAULT_LIMIT}
+      SPRING_DATASOURCE_URL: jdbc:clickhouse://clickhouse:8123/${CLICKHOUSE_DATABASE}
+      SPRING_DATASOURCE_USERNAME: ${EVENTS_CLICKHOUSE_USERNAME}
+      SPRING_DATASOURCE_PASSWORD: ${EVENTS_CLICKHOUSE_PASSWORD}
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: ${KEYCLOAK_ISSUER_URI}
+      MANAGEMENT_OTLP_ENDPOINT: http://alloy:4320/v1/traces
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
+    expose: ["8080"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET /actuator/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; grep -q '\"status\":\"UP\"' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    networks: [iot-net]
+
+  axon-server:
+    image: axoniq/axonserver:2026.0.0
+    <<: *default-restart
+    logging: *default-logging
+    environment:
+      AXONIQ_AXONSERVER_STANDALONEDCB: "true"
+    volumes:
+      - axon-server-data:/axonserver/data
+      - axon-server-events:/axonserver/events
+    expose: ["8124"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8024/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks: [iot-net]
+
+  saga-postgres:
+    image: postgres:${SAGA_POSTGRES_VERSION}
+    <<: *default-restart
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${SAGA_POSTGRES_DB}
+      POSTGRES_USER: ${SAGA_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${SAGA_POSTGRES_PASSWORD}
+    volumes:
+      - saga-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [iot-net]
+
 networks:
   iot-net:
     name: iot-net
     driver: bridge
-    # Статические адреса узлов Redis и Sentinel (ADR-0008, research.md R9): подсеть задаёт .env.
-    # Динамические адреса остальных контейнеров - только из ip_range (верхняя половина подсети): иначе при
-    # параллельном старте контейнер без статического адреса занимает адрес узла Redis (Address already in use)
+    # Статические адреса Redis/Sentinel; динамические контейнеры используют отдельный ip_range.
     ipam:
       config:
         - subnet: ${IOT_NET_SUBNET}
@@ -1776,3 +1947,6 @@ volumes:
   redis-sentinel-1-data:
   redis-sentinel-2-data:
   redis-sentinel-3-data:
+  axon-server-data:
+  axon-server-events:
+  saga-postgres-data:

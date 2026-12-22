@@ -15,7 +15,7 @@ plugins {
 
 group = "com.github.gluhov.iotplatform"
 // Версия библиотеки = info.version контракта; расхождение проверяет задача verifyContractVersion (сборка падает)
-version = "1.0.0"
+version = "1.1.0"
 description = "device-service-client: DevicesApi и DTO из OpenAPI-контракта device-service"
 
 val springBootVersion = "4.0.3"

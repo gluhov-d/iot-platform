@@ -272,6 +272,69 @@ func TestVerifier_ServiceTokenRules(t *testing.T) {
 			wantErr: codes.OK,
 		},
 		{
+			name: "FindCommandByRequestId принимает singleton audience и commands.read", method: RouterAdminPrefix + "FindCommandByRequestId",
+			build: func(t *testing.T, f *jwtFixture) string {
+				claims := serviceClaims(now, "commands.read")
+				claims["azp"] = "api-orchestrator-internal"
+				claims["client_id"] = "api-orchestrator-internal"
+				claims["aud"] = testAudience
+				return bearerOf(signRS256(t, f.signing, testKID, claims))
+			},
+			wantErr: codes.OK,
+		},
+		{
+			name: "CancelCommand принимает singleton audience и commands.write", method: RouterAdminPrefix + "CancelCommand",
+			build: func(t *testing.T, f *jwtFixture) string {
+				claims := serviceClaims(now, "commands.write")
+				claims["azp"] = "api-orchestrator-internal"
+				claims["client_id"] = "api-orchestrator-internal"
+				claims["aud"] = testAudience
+				return bearerOf(signRS256(t, f.signing, testKID, claims))
+			},
+			wantErr: codes.OK,
+		},
+		{
+			name: "CancelCommand с одной commands.read — PERMISSION_DENIED", method: RouterAdminPrefix + "CancelCommand",
+			build: func(t *testing.T, f *jwtFixture) string {
+				claims := serviceClaims(now, "commands.read")
+				claims["azp"] = "api-orchestrator-internal"
+				claims["client_id"] = "api-orchestrator-internal"
+				return bearerOf(signRS256(t, f.signing, testKID, claims))
+			},
+			wantErr: codes.PermissionDenied,
+		},
+		{
+			name: "FindCommandByRequestId с одной commands.write — PERMISSION_DENIED", method: RouterAdminPrefix + "FindCommandByRequestId",
+			build: func(t *testing.T, f *jwtFixture) string {
+				claims := serviceClaims(now, "commands.write")
+				claims["azp"] = "api-orchestrator-internal"
+				claims["client_id"] = "api-orchestrator-internal"
+				return bearerOf(signRS256(t, f.signing, testKID, claims))
+			},
+			wantErr: codes.PermissionDenied,
+		},
+		{
+			name: "служебный токен с двумя получателями", method: methodCreate,
+			build: func(t *testing.T, f *jwtFixture) string {
+				claims := serviceClaims(now, "commands.write")
+				claims["client_id"] = "api-orchestrator-internal"
+				claims["azp"] = claims["client_id"]
+				claims["aud"] = []string{testAudience, "event-service"}
+				return bearerOf(signRS256(t, f.signing, testKID, claims))
+			},
+			wantErr: codes.Unauthenticated,
+		},
+		{
+			name: "служебный токен с чужим azp", method: methodGet,
+			build: func(t *testing.T, f *jwtFixture) string {
+				claims := serviceClaims(now, "commands.read")
+				claims["client_id"] = "api-orchestrator-internal"
+				claims["azp"] = "foreign"
+				return bearerOf(signRS256(t, f.signing, testKID, claims))
+			},
+			wantErr: codes.Unauthenticated,
+		},
+		{
 			name: "нет токена — UNAUTHENTICATED", method: methodCreate,
 			build:   func(t *testing.T, f *jwtFixture) string { return "" },
 			wantErr: codes.Unauthenticated,

@@ -1,0 +1,230 @@
+openapi: 3.0.3
+info:
+  title: event-service API
+  description: Внутренний API событий. Доступ только по сервисному JWT аудитории event-service.
+  version: 1.0.0
+servers:
+  - url: http://localhost:8107
+    description: Локальный стенд
+security:
+  - serviceToken: []
+tags:
+  - name: events
+paths:
+  /api/v1/events:
+    post:
+      tags: [events]
+      operationId: publishEvent
+      summary: Опубликовать событие
+      description: 202 возвращается только после подтверждения Kafka; sourceSystem берётся из JWT. Snapshot не принимается.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventPublishRequest'
+      responses:
+        '202':
+          description: Kafka подтвердила публикацию
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: Kafka отказала или исход публикации неизвестен; безопасный повтор определяется eventId
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/events/{eventId}:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    get:
+      tags: [events]
+      operationId: getEventById
+      summary: Найти событие по идентификатору
+      description: Точное сравнение после дедупликации; отсутствие в истории не доказывает отказ Kafka.
+      responses:
+        '200':
+          description: Событие найдено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Идентификатор неоднозначен
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Ограничение времени или ресурсов чтения
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/devices/{deviceId}/events:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    get:
+      tags: [events]
+      operationId: listDeviceEvents
+      summary: Получить события устройства
+      description: Период UTC [from,to), максимум 31 день и 100 строк; курсор подписан и связан с фильтром.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Начало периода включительно (UTC)
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: Конец периода исключительно (UTC)
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          required: false
+          description: При отсутствии параметра используется настройка сервиса (на стенде 50).
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: cursor
+          in: query
+          required: false
+          description: Версионированный подписанный курсор; не является снимком данных.
+          schema: { type: string, minLength: 1, maxLength: 2048 }
+      responses:
+        '200':
+          description: Страница событий в порядке timestampMs DESC, eventId DESC
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: Хранилище событий недоступно или превышен бюджет чтения
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+components:
+  securitySchemes:
+    serviceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT Keycloak с аудиторией event-service; события требуют events.read или events.write.
+  parameters:
+    EventId:
+      name: eventId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 128 }
+    DeviceId:
+      name: deviceId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 128 }
+  responses:
+    BadRequest:
+      description: Невалидный запрос (VALIDATION_FAILED)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Токен отсутствует или недействителен (UNAUTHORIZED)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Недостаточно прав (FORBIDDEN)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Событие пока не видно в истории (EVENT_NOT_FOUND)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    EventPublishRequest:
+      type: object
+      additionalProperties: false
+      required: [eventId, deviceId, timestampMs, eventType]
+      properties:
+        eventId: { type: string, minLength: 1, maxLength: 128 }
+        deviceId: { type: string, minLength: 1, maxLength: 128 }
+        timestampMs: { type: integer, format: int64, minimum: 0 }
+        eventType: { type: string, minLength: 1, maxLength: 128 }
+        payload:
+          type: object
+          description: Необязательные данные события; не содержит snapshot устройства.
+          additionalProperties: true
+    EventAccepted:
+      type: object
+      additionalProperties: false
+      required: [eventId, acceptedAt]
+      properties:
+        eventId: { type: string }
+        acceptedAt: { type: string, format: date-time }
+    Event:
+      type: object
+      required: [eventId, deviceId, timestampMs, eventType]
+      properties:
+        eventId: { type: string }
+        deviceId: { type: string }
+        timestampMs: { type: integer, format: int64 }
+        eventType: { type: string }
+        sourceSystem: { type: string }
+        payload: { type: object, additionalProperties: true }
+    EventPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/Event' }
+        nextCursor:
+          type: string
+          nullable: true
+    Problem:
+      type: object
+      description: Problem Details RFC 9457, application/problem+json
+      required: [type, title, status, code, traceId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }
+        instance: { type: string }
+        code:
+          type: string
+          enum: [VALIDATION_FAILED, UNAUTHORIZED, FORBIDDEN, EVENT_NOT_FOUND, EVENT_ID_AMBIGUOUS, KAFKA_PUBLISH_FAILED, KAFKA_PUBLISH_UNKNOWN, EVENT_STORE_UNAVAILABLE, INTERNAL_ERROR]
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }

@@ -11,6 +11,7 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
@@ -33,6 +34,8 @@ public class SecurityConfig {
 
     static final String DEVICES_READ = "devices.read";
     static final String DEVICES_WRITE = "devices.write";
+    static final String AGENT_READ = "devices.agent.read";
+    static final String AGENT_WRITE = "devices.agent.write";
 
     /**
      * Технические точки (/actuator/**) отдаются только на management-порту, который не публикуется на хост:
@@ -62,6 +65,8 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(ex -> ex.authenticationEntryPoint(entryPoint).accessDeniedHandler(accessDeniedHandler))
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, "/api/v1/devices/*/agent-version-changes/*").hasAuthority(AGENT_READ)
+                        .requestMatchers(HttpMethod.POST, "/api/v1/devices/*/agent-version-changes").hasAuthority(AGENT_WRITE)
                         .requestMatchers(HttpMethod.GET, "/api/v1/devices/*").hasAuthority(DEVICES_READ)
                         .requestMatchers(HttpMethod.POST, "/api/v1/devices").hasAuthority(DEVICES_WRITE)
                         .requestMatchers(HttpMethod.PUT, "/api/v1/devices/*").hasAuthority(DEVICES_WRITE)
@@ -95,6 +100,9 @@ public class SecurityConfig {
     static OAuth2TokenValidator<Jwt> tokenValidator(DeviceSecurityProperties properties) {
         return new DelegatingOAuth2TokenValidator<>(
                 new JwtTimestampValidator(properties.clockSkew()),
+                token -> token.getExpiresAt() != null ? OAuth2TokenValidatorResult.success()
+                        : OAuth2TokenValidatorResult.failure(new org.springframework.security.oauth2.core.OAuth2Error(
+                                "invalid_token", "The token must contain exp", null)),
                 new JwtIssuerValidator(properties.issuerUri()),
                 new AudienceValidator(properties.audience()),
                 new ServiceAccountValidator());

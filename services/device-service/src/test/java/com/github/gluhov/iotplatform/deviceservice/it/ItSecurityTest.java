@@ -169,6 +169,23 @@ class ItSecurityTest extends AbstractItTest {
     }
 
     @Test
+    void givenOrchestratorToken_whenAgentEndpoints_thenRoleBoundaryIsEnforced() throws Exception {
+        String token = keycloak.orchestratorToken(ORCHESTRATOR_SECRET, "access-device-service");
+
+        var read = send("GET", DEVICE + "/agent-version-changes/step-1", token);
+        var write = send("POST", DEVICE + "/agent-version-changes", token);
+        var readerWrite = send("POST", DEVICE + "/agent-version-changes",
+                keycloak.clientCredentials("device-service-reader", READER_SECRET));
+
+        assertThat(read.statusCode()).isEqualTo(404);
+        assertThat(read.body()).contains("AGENT_VERSION_CHANGE_NOT_OBSERVED");
+        assertThat(write.statusCode()).isEqualTo(400);
+        assertThat(write.body()).contains("VALIDATION_FAILED");
+        assertThat(readerWrite.statusCode()).isEqualTo(403);
+        assertThat(readerWrite.body()).contains("FORBIDDEN");
+    }
+
+    @Test
     void givenReaderTokenWithoutWriteRole_whenPut_thenForbiddenProblem() throws Exception {
         String token = keycloak.clientCredentials("device-service-reader", READER_SECRET);
 
@@ -176,6 +193,23 @@ class ItSecurityTest extends AbstractItTest {
 
         assertThat(response.statusCode()).isEqualTo(403);
         assertThat(response.body()).contains("\"code\":\"FORBIDDEN\"", "\"traceId\":\"");
+
+        var agentChange = send("POST", DEVICE + "/agent-version-changes", token);
+        assertThat(agentChange.statusCode()).isEqualTo(403);
+        assertThat(agentChange.body()).contains("\"code\":\"FORBIDDEN\"");
+    }
+
+    @Test
+    void givenOrchestratorToken_whenReadingDevice_thenPermitOnlyReadForSingleTarget() throws Exception {
+        String token = keycloak.orchestratorToken(ORCHESTRATOR_SECRET, "access-device-service");
+        var result = send("GET", DEVICE, token);
+        assertThat(result.statusCode()).isEqualTo(404);
+        assertThat(result.body()).contains("\"code\":\"DEVICE_NOT_FOUND\"");
+        assertThat(send("PUT", DEVICE, token).statusCode()).isEqualTo(403);
+        for (String scope : List.of("access-event-service", "access-device-service access-router-manager")) {
+            String invalid = keycloak.orchestratorToken(ORCHESTRATOR_SECRET, scope);
+            assertThat(send("GET", DEVICE, invalid).statusCode()).isEqualTo(401);
+        }
     }
 
     @Test

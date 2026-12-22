@@ -25,6 +25,12 @@ type CommandStore interface {
 	IssueNext(ctx context.Context, routerID string) (cmd *model.Command, morePending bool, err error)
 	// Get — «Чтение». Нет записи — model.ErrNotFound.
 	Get(ctx context.Context, commandID string) (model.Command, error)
+	// FindByRequestID — сверка идемпотентного создания по паре (router_id, request_id).
+	// Нет такой пары — model.ErrNotFound.
+	FindByRequestID(ctx context.Context, routerID, requestID string) (model.Command, error)
+	// Cancel атомарно переводит NEW в CANCELLED. Повтор CANCELLED возвращает запись;
+	// любая уже выдававшаяся команда — model.ErrAlreadyIssued, неизвестная — model.ErrNotFound.
+	Cancel(ctx context.Context, commandID string) (model.Command, error)
 	// Report — «Ответ», условная запись итога: только если команда ещё SENT этого роутера. next несёт новый статус,
 	// причину и текст итога (время окончания ставит PostgreSQL). applied = true — cur это запись после записи
 	// (с sent_at для метрики); false — cur текущая запись (повтор, поздний ответ, гонка с проходом зависших).

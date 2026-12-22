@@ -2,6 +2,7 @@ package com.github.gluhov.iotplatform.deviceservice.adapter.out.kafka;
 
 import com.github.gluhov.iotplatform.deviceservice.config.CommandProperties;
 import com.github.gluhov.iotplatform.deviceservice.domain.exception.CommandNotAcceptedException;
+import com.github.gluhov.iotplatform.deviceservice.domain.exception.CommandOutcomeUnknownException;
 import com.github.gluhov.iotplatform.deviceservice.domain.model.DeviceCommand;
 import com.github.gluhov.iotplatform.deviceservice.domain.port.out.DeviceCommandPublisher;
 import com.github.gluhov.iotplatform.events.avro.DeviceInfo;
@@ -44,8 +45,10 @@ public class KafkaDeviceCommandPublisher implements DeviceCommandPublisher {
             acknowledgement.get(remainingMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new CommandNotAcceptedException(command.deviceId(), e);
-        } catch (ExecutionException | TimeoutException | RuntimeException e) {
+            throw new CommandOutcomeUnknownException(command.deviceId(), e);
+        } catch (TimeoutException e) {
+            throw new CommandOutcomeUnknownException(command.deviceId(), e);
+        } catch (ExecutionException | RuntimeException e) {
             throw new CommandNotAcceptedException(command.deviceId(), e);
         }
     }

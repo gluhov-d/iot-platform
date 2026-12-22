@@ -36,10 +36,16 @@ public class EventIngestionService implements IngestEventUseCase {
 
         Instant now = clock.instant();
         DeviceEventRecord eventRecord = mapper.toEventRecord(event, now);
+        persist("insert device_events", () -> eventRepository.insert(eventRecord));
+        // Аудит обновления не является телеметрией и не должен создавать устройство в реестре.
+        if (event.getDevice() == null && "api-orchestrator".equals(event.getSourceSystem())
+                && "AGENT_UPDATE_ACCEPTED".equals(event.getEventType())) {
+            metrics.eventProcessed();
+            return;
+        }
         // Спан приема сохраняется в outbox: публикация продолжит этот же трейс
         OutboxRecord outboxRecord = mapper.toInitialOutbox(event, now, traceContextCarrier.current());
 
-        persist("insert device_events", () -> eventRepository.insert(eventRecord));
         persist("insert device_outbox", () -> outboxRepository.insert(outboxRecord));
 
         metrics.outboxCandidateCreated();

@@ -18,13 +18,20 @@ DS_CLIENT_DIR  := $(ROOT_DIR)/services/device-service-client
 DS_CLIENT_PROJ := :services:device-service-client
 # failed-events-processor (архив ошибок в MinIO)
 FEP_DIR       := $(ROOT_DIR)/services/failed-events-processor
+# event-service (события устройств)
+EVENT_SERVICE_DIR  := $(ROOT_DIR)/services/event-service
+EVENT_SERVICE_PROJ := :services:event-service
+# api-orchestrator (публичный API и оркестрация)
+ORCHESTRATOR_DIR  := $(ROOT_DIR)/services/api-orchestrator
+ORCHESTRATOR_PROJ := :services:api-orchestrator
 
 # Профили Compose: пусто - базовый стенд;
 #	make up PROFILES=observability		- плюс Mimir/Grafana/Loki/Tempo/Alloy
 #	make up PROFILES=tools	- плюс Kafka UI
 #	make up PROFILES="observability platform" - плюс окружение модуля
 PROFILES ?=
-COMPOSE       := docker compose --env-file $(ENV_FILE) -f $(COMPOSE_FILE) $(foreach p, $(PROFILES),--profile $(p))
+COMPOSE_BASE  := docker compose --env-file $(ENV_FILE) -f $(COMPOSE_FILE)
+COMPOSE       := $(COMPOSE_BASE) $(if $(filter yes,$(LOCAL_PORTS)),-f $(INFRA_DIR)/docker-compose.local.yaml) $(foreach p, $(PROFILES),--profile $(p))
 
 # Значение переменной в том виде, как его разобрал Compose из .env.
 # Только для портов и имён - пароли берутся из окружения контейнера.0
@@ -32,7 +39,7 @@ compose_env = $$($(COMPOSE) config --environment | sed -n 's/^$(1)=//p')
 
 # Одноразовые задачи: должны завершиться с кодом 0.
 # Все остальные сервисы из compose считаются долгоживущими и обязаны стать healthy.
-INIT_SERVICES := kafka-init minio-init nexus-init avros-publish protos-publish schema-register clickhouse-init shard-replication-init db-migrator router-manager-db-init db-migrator-router-manager
+INIT_SERVICES := kafka-init minio-init nexus-init keycloak-provision schema-register clickhouse-init shard-replication-init db-migrator router-manager-db-init db-migrator-router-manager
 # Долгоживущие сервисы без healthcheck (в образе нет shell, curl и wget): достаточно состояния running;
 # их готовность проверяют скрипты (mimir - make obs-check)
 NO_HEALTHCHECK_SERVICES := mimir
@@ -41,7 +48,7 @@ WAIT_TIMEOUT ?= 300
 .DEFAULT_GOAL := help
 .PHONY: help up up-obs nexus-up registry-up down stop start restart ps logs health urls pull build clean reset kafka-reset \
         psql redis-cli clickhouse-cli minio-check minio-ilm-expiry-check obs-check topics check check-local test integration-test coverage \
-        avros-up avros-check avros-release avros-bootstrap protos-check protos-up proxy-sql shard-of replication-status shard-backup shard-restore backup backup-list clickhouse-restore backup-check dcs-test dcs-it dcs-coverage dcs-quick-check ds-test ds-it ds-coverage ds-quick-check ds-client-check ds-client-release fep-quick-check failed-replay failed-replay-test schemas-register schemas rm-generate rm-test rm-coverage rm-it rm-emulator-up rm-quick-check rm-load
+        avros-up avros-check avros-release avros-bootstrap protos-check protos-up proxy-sql shard-of replication-status shard-backup shard-restore backup backup-list clickhouse-restore backup-check dcs-test dcs-it dcs-coverage dcs-quick-check ds-test ds-it ds-coverage ds-quick-check ds-client-check ds-client-release fep-quick-check event-test event-it event-coverage orchestrator-test orchestrator-it orchestrator-coverage orchestration-quick-check failed-replay failed-replay-test schemas-register schemas rm-generate rm-test rm-coverage rm-it rm-emulator-up rm-quick-check rm-load
 
 ## ----------------------------------------------------------------- Справка
 help: ## Показать список команд
@@ -55,9 +62,12 @@ help: ## Показать список команд
 up: ## Поднять всю инфраструктуру (PROFILES=observability - с наблюдаемостью) и дождаться готовности
 	@echo "==> Запуск инфраструктуры IoT Platform (профили: $(if $(PROFILES),$(PROFILES),базовый))"
 	@$(MAKE) --no-print-directory nexus-up
-	@$(MAKE) --no-print-directory avros-up
-	@$(MAKE) --no-print-directory protos-up
-	@$(COMPOSE) up -d --build --remove-orphans
+	@# На Linux сборщик обращается к контейнеру Nexus без публикации порта на хосте.
+	@if [ "$$(uname -s)" = Linux ]; then \
+	  ip=$$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$$($(COMPOSE) ps -q nexus)") && test -n "$$ip" && \
+	  $(COMPOSE) build --build-arg "NEXUS_URL=http://$$ip:8081"; \
+	else $(COMPOSE) build; fi
+	@$(COMPOSE) up -d --no-build
 	@$(MAKE) --no-print-directory wait
 	@$(MAKE) --no-print-directory urls
 
@@ -251,7 +261,8 @@ backup-check: ## УДАЛЯЕТ данные шардов и ClickHouse прое
 
 ## ----------------------------------------------------------------- Проверки
 check: ## Проверить корректность docker-compose.yaml
-	@$(COMPOSE) --profile '*' config --quiet && echo "docker-compose.yaml — OK"
+	@$(COMPOSE_BASE) --profile '*' config --quiet && echo "docker-compose.yaml — OK"
+	@$(COMPOSE_BASE) -f $(INFRA_DIR)/docker-compose.local.yaml --profile '*' config --quiet && echo "docker-compose.local.yaml — OK"
 
 ## ----------------------------------------------------------------- events-collector-service
 check-local: ## Быстрая проверка поднятого стенда (scripts/check-local.sh)
@@ -309,7 +320,30 @@ failed-replay: ## Вернуть один объект из MinIO в исход�
 failed-replay-test: ## Проверка возврата на поднятом стенде: байты, заголовки, повтор, неизвестный ключ, нечитаемая запись (scripts/replay-test.sh)
 	@$(FEP_DIR)/scripts/replay-test.sh
 
-## ----------------------------------------------------------------- avros
+## ----------------------------------------------------------- event-service (события)
+event-test: ## Модульные тесты event-service (Docker не нужен)
+	@$(GRADLE) $(EVENT_SERVICE_PROJ):test
+
+event-it: ## Интеграционные тесты event-service (Testcontainers, нужен Docker)
+	@$(GRADLE) $(EVENT_SERVICE_PROJ):integrationTest
+
+event-coverage: ## Все тесты event-service + порог покрытия 70 % + HTML-отчёт
+	@$(GRADLE) $(EVENT_SERVICE_PROJ):check && echo "Отчёт: $(EVENT_SERVICE_DIR)/build/reports/jacoco/test/html/index.html"
+
+## ----------------------------------------------------------- api-orchestrator (оркестрация)
+orchestrator-test: ## Модульные тесты api-orchestrator (Docker не нужен)
+	@$(GRADLE) $(ORCHESTRATOR_PROJ):test
+
+orchestrator-it: ## Интеграционные тесты api-orchestrator (Testcontainers, нужен Docker)
+	@$(GRADLE) $(ORCHESTRATOR_PROJ):integrationTest
+
+orchestrator-coverage: ## Все тесты api-orchestrator + порог покрытия 70 % + HTML-отчёт
+	@$(GRADLE) $(ORCHESTRATOR_PROJ):check && echo "Отчёт: $(ORCHESTRATOR_DIR)/build/reports/jacoco/test/html/index.html"
+
+orchestration-quick-check: ## Сквозная быстрая проверка оркестрации (scripts/orchestration-quick-check.sh)
+	@$(INFRA_DIR)/scripts/orchestration-quick-check.sh
+
+## ----------------------------------------------------------- avros
 avros-up: ## Собрать и опубликовать avros в Nexus одноразовой задачей compose (make up вызывает сам; нужен nexus-up; Schema Registry поднимется сама)
 	@echo "==> avros: сверка со Schema Registry, сборка и публикация в Nexus"
 	@$(COMPOSE) up -d --build avros-publish

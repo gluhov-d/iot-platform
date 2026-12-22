@@ -324,6 +324,48 @@ func TestCreateRepeatReturnsCurrentStatus(t *testing.T) {
 	}
 }
 
+// TestFindByRequestIDAndCancel — сверка по ключу и идемпотентная отмена NEW на PostgreSQL.
+func TestFindByRequestIDAndCancel(t *testing.T) {
+	env := startPG(t)
+	ctx := context.Background()
+	repo := NewRepository(env.servicePool(t))
+	created, ok, err := repo.Create(ctx, newPending(t, "r-cancel", "req-cancel"))
+	if err != nil || !ok {
+		t.Fatalf("Create = %+v, created %v, err %v", created, ok, err)
+	}
+	found, err := repo.FindByRequestID(ctx, "r-cancel", "req-cancel")
+	if err != nil || found.ID != created.ID || found.Status != model.StatusNew {
+		t.Fatalf("FindByRequestID = %+v, %v", found, err)
+	}
+	cancelled, err := repo.Cancel(ctx, created.ID)
+	if err != nil || cancelled.Status != model.StatusCancelled || !cancelled.SentAt.IsZero() || cancelled.FinishedAt.IsZero() {
+		t.Fatalf("Cancel = %+v, %v", cancelled, err)
+	}
+	again, err := repo.Cancel(ctx, created.ID)
+	if err != nil || again.ID != created.ID || again.Status != model.StatusCancelled {
+		t.Fatalf("повтор Cancel = %+v, %v", again, err)
+	}
+	if _, err := repo.Cancel(ctx, "0190f0a2-7c1e-7d4a-9b3e-5f6a7b8c9d0e"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("Cancel unknown = %v, want ErrNotFound", err)
+	}
+}
+
+func TestCancelAfterIssueReturnsAlreadyIssued(t *testing.T) {
+	env := startPG(t)
+	ctx := context.Background()
+	repo := NewRepository(env.servicePool(t))
+	created, _, err := repo.Create(ctx, newPending(t, "r-cancel-issued", "req-cancel"))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got, _, err := repo.IssueNext(ctx, "r-cancel-issued"); err != nil || got == nil || got.ID != created.ID {
+		t.Fatalf("IssueNext = %+v, %v", got, err)
+	}
+	if _, err := repo.Cancel(ctx, created.ID); !errors.Is(err, model.ErrAlreadyIssued) {
+		t.Fatalf("Cancel issued = %v, want ErrAlreadyIssued", err)
+	}
+}
+
 // TestReportAppliesOnceAndRejectsRepeats — R3: повтор, ответ после итога и ответ в NEW не меняют запись.
 func TestReportAppliesOnceAndRejectsRepeats(t *testing.T) {
 	env := startPG(t)

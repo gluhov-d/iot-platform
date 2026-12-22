@@ -9,12 +9,15 @@ authority:
     # Учётная запись чтения: device-service, только логическая база devices_read (реплики шардов)
     - user: '${DEVICES_READ_DB_USER}@%'
       password: '${DEVICES_READ_DB_PASSWORD}'
+    # Учётная запись аудита: только база devices_journal с первичных шардов
+    - user: '${DEVICES_JOURNAL_DB_USER}@%'
+      password: '${DEVICES_JOURNAL_DB_PASSWORD}'
   # DATABASE_PERMITTED: пользователь видит только базы из user-database-mappings (пары user@host=база через запятую).
   # Запись не видит devices_read, чтение не видит devices (research.md R5, спайк P4)
   privilege:
     type: DATABASE_PERMITTED
     props:
-      user-database-mappings: '${SHARDING_PROXY_USER}@%=devices, ${DEVICES_READ_DB_USER}@%=devices_read'
+      user-database-mappings: '${SHARDING_PROXY_USER}@%=devices, ${DEVICES_READ_DB_USER}@%=devices_read, ${DEVICES_JOURNAL_DB_USER}@%=devices_journal'
 
 props:
   proxy-frontend-database-protocol-type: PostgreSQL

@@ -1,0 +1,371 @@
+openapi: 3.0.3
+info:
+  title: API Orchestrator
+  description: Публичный BFF API платформы. Пользовательская сессия хранится сервером; браузерные записи защищены CSRF.
+  version: 1.0.0
+servers:
+  - url: https://localhost
+    description: Публичный HTTPS-вход
+paths:
+  /api/v1/session:
+    post:
+      tags: [session]
+      operationId: login
+      summary: Создать пользовательскую сессию
+      description: Требует точный same-origin Origin. Пароль никогда не возвращается; ответ не кэшируется.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Сессия создана; opaque cookie устанавливается браузеру
+          headers:
+            Set-Cookie:
+              description: __Host-session; Secure; HttpOnly; SameSite=Strict; Path=/; без Domain
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429':
+          description: Превышен лимит входа
+          headers:
+            Retry-After: { schema: { type: integer, minimum: 1 } }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    get:
+      tags: [session]
+      operationId: getSession
+      summary: Получить состояние сессии и CSRF-токен
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: Действующая сессия
+          headers:
+            Cache-Control: { schema: { type: string, example: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/session/logout:
+    post:
+      tags: [session]
+      operationId: logout
+      summary: Завершить пользовательскую сессию
+      description: Требует same-origin Origin и X-CSRF-Token. При недоступности Keycloak локальная сессия отзывается, cookie очищается и возвращается 503.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Локальная и удалённая сессия отозваны; cookie очищается
+          headers:
+            Set-Cookie:
+              description: Очистка __Host-session с Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503':
+          description: Локальная сессия отозвана, удалённый logout не подтверждён; cookie очищена
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /api/v1/devices/{deviceId}:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    get:
+      tags: [devices]
+      operationId: getDevice
+      summary: Получить карточку устройства
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: Устройство
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Device' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/devices/{deviceId}/with-events:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    get:
+      tags: [devices]
+      operationId: getDeviceWithEvents
+      summary: Получить карточку устройства и страницу событий
+      description: Сначала читается обязательная карточка. Если история недоступна, возвращаются UNAVAILABLE, events=null и nextCursor=null.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: cursor
+          in: query
+          schema: { type: string, maxLength: 2048 }
+      responses:
+        '200':
+          description: Карточка и результат чтения событий
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceWithEvents' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/devices/{deviceId}/agent-updates:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      tags: [agent-updates]
+      operationId: startAgentUpdate
+      summary: Запустить обновление версии агента
+      description: 202 только после атомарного durable append UpdateAccepted. Требует роль agents.update, same-origin Origin, связанный CSRF-токен и стабильный ключ идемпотентности.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/CsrfToken'
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9._:-]{1,128}$'
+        - name: traceparent
+          in: header
+          required: false
+          description: W3C Trace Context, сохраняется в событии приёма для возобновления саги.
+          schema: { type: string, pattern: '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentUpdateRequest' }
+      responses:
+        '202':
+          description: Операция долговечно принята
+          headers:
+            Location:
+              description: Адрес операции для опроса
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentUpdateAccepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Ключ уже использован с другим запросом либо для устройства уже выполняется операция
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429':
+          description: Превышен лимит запуска; операция не принята
+          headers:
+            Retry-After: { schema: { type: integer, minimum: 1 } }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/agent-updates/{operationId}:
+    parameters:
+      - name: operationId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [agent-updates]
+      operationId: getAgentUpdate
+      summary: Получить статус своей операции
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: Текущее состояние операции
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentUpdateStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-session
+      description: Непрозрачный случайный идентификатор сессии; Secure, HttpOnly, SameSite=Strict, Path=/, без Domain.
+  parameters:
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: Точное same-origin значение для браузерных JSON POST.
+      schema: { type: string, format: uri }
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: CSRF-токен, связанный с действующей пользовательской сессией.
+      schema: { type: string, minLength: 32, maxLength: 512 }
+    DeviceId:
+      name: deviceId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 128 }
+  responses:
+    BadRequest:
+      description: Некорректный запрос
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Отсутствует или недействительна сессия/аутентификация
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Недостаточная роль или неверный CSRF/origin
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Ресурс отсутствует либо операция принадлежит другому инициатору
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unavailable:
+      description: Обязательная зависимость недоступна или результат не подтверждён
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username: { type: string, minLength: 1, maxLength: 256 }
+        password: { type: string, minLength: 1, maxLength: 1024, format: password }
+    SessionResponse:
+      type: object
+      additionalProperties: false
+      required: [csrfToken]
+      properties:
+        csrfToken: { type: string, minLength: 32 }
+    Device:
+      type: object
+      required: [deviceId, tenantId, deviceType, status]
+      properties:
+        deviceId: { type: string }
+        name: { type: string, nullable: true }
+        tenantId: { type: string }
+        deviceType: { type: string }
+        status: { type: string }
+        firmwareVersion: { type: string, nullable: true }
+        osName: { type: string, nullable: true }
+        osVersion: { type: string, nullable: true }
+    DeviceWithEvents:
+      type: object
+      required: [device, eventsStatus, events]
+      properties:
+        device: { $ref: '#/components/schemas/Device' }
+        eventsStatus:
+          type: string
+          enum: [AVAILABLE, UNAVAILABLE]
+        events:
+          type: array
+          nullable: true
+          description: При UNAVAILABLE — null, пустой массив означает успешный поиск без результатов.
+          items: { $ref: '#/components/schemas/PublicEvent' }
+        nextCursor: { type: string, nullable: true }
+        eventsError:
+          type: string
+          nullable: true
+          enum: [TIMEOUT, UNAVAILABLE, RATE_LIMITED, null]
+    PublicEvent:
+      type: object
+      description: Публичная проекция; внутренний сырой payload не выдаётся браузеру.
+      required: [eventId, timestampMs, eventType]
+      properties:
+        eventId: { type: string }
+        timestampMs: { type: integer, format: int64 }
+        eventType: { type: string }
+    AgentUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [targetVersion]
+      properties:
+        targetVersion:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'
+    AgentUpdateAccepted:
+      type: object
+      additionalProperties: false
+      required: [operationId, deviceId, status, acceptedAt]
+      properties:
+        operationId: { type: string, format: uuid }
+        deviceId: { type: string }
+        status: { type: string, enum: [ACCEPTED] }
+        acceptedAt: { type: string, format: date-time }
+    AgentUpdateStatus:
+      type: object
+      additionalProperties: false
+      required: [operationId, status]
+      properties:
+        operationId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [ACCEPTED, RUNNING, COMPENSATING, SUCCEEDED, FAILED, ROLLED_BACK, MANUAL_REVIEW, RESOLVED_MANUALLY]
+        reasonCode: { type: string, nullable: true }
+    Problem:
+      type: object
+      description: Problem Details RFC 9457, application/problem+json
+      required: [type, title, status, code, traceId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }
+        instance: { type: string }
+        code:
+          type: string
+          enum: [VALIDATION_FAILED, UNAUTHORIZED, FORBIDDEN, CSRF_INVALID, ORIGIN_INVALID, INVALID_CREDENTIALS, RATE_LIMITED, REMOTE_LOGOUT_UNCONFIRMED, DEVICE_NOT_FOUND, EVENT_QUERY_INVALID, IDEMPOTENCY_CONFLICT, DEVICE_UPDATE_IN_PROGRESS, OPERATION_NOT_FOUND, DEPENDENCY_UNAVAILABLE, AXON_OUTCOME_UNKNOWN, INTERNAL_ERROR]
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }

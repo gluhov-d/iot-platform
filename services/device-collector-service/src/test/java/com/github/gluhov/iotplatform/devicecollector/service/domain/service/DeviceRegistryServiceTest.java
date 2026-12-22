@@ -64,7 +64,8 @@ class DeviceRegistryServiceTest {
                 resolvedShards.add(deviceId);
                 return InMemoryDeviceRepository.shardOf(deviceId);
             },
-            metrics, ObservationRegistry.NOOP, cache);
+            metrics, ObservationRegistry.NOOP, cache, org.mockito.Mockito.mock(
+                    com.github.gluhov.iotplatform.devicecollector.domain.service.ApplyAgentVersionChange.class));
 
     @Test
     @DisplayName("First appearance: device inserted with seen_count 1, state from the snapshot, shard reported by storage")

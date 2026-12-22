@@ -26,6 +26,10 @@ public class DeviceEventValidator {
         requireText(event.getEventId(), "eventId");
         requireText(event.getDeviceId(), "deviceId");
         requireText(event.getEventType(), "eventType");
+        if ("AGENT_UPDATE_ACCEPTED".equals(event.getEventType())
+                && !"api-orchestrator".equals(event.getSourceSystem())) {
+            throw new InvalidEventException("Invalid sourceSystem for AGENT_UPDATE_ACCEPTED");
+        }
 
         long timestampMs = event.getTimestampMs();
         if (timestampMs <= 0) {

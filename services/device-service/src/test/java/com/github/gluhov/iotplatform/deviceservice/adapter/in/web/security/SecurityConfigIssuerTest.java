@@ -60,6 +60,20 @@ class SecurityConfigIssuerTest {
                                 && error.getDescription().contains("iss")));
     }
 
+    @Test
+    void givenTokenWithoutExpiration_whenValidate_thenRejected() {
+        var jwt = Jwt.withTokenValue("token")
+                .header("alg", "RS256")
+                .issuer(ISSUER)
+                .subject("service")
+                .audience(List.of(AUDIENCE))
+                .issuedAt(Instant.now())
+                .claim("client_id", "device-service-reader")
+                .build();
+
+        assertThat(SecurityConfig.tokenValidator(properties).validate(jwt).hasErrors()).isTrue();
+    }
+
     private static NimbusJwtDecoder decoder(KeyPair keys, OAuth2TokenValidator<Jwt> validator) {
         var decoder = NimbusJwtDecoder.withPublicKey((RSAPublicKey) keys.getPublic()).build();
         decoder.setJwtValidator(validator);
@@ -79,7 +93,7 @@ class SecurityConfigIssuerTest {
                 .subject("device-collector")
                 .issuedAt(now)
                 .expiresAt(now.plusSeconds(300))
-                .claim("client_id", "device-collector")
+                .claim("client_id", "device-service-reader")
                 .build();
         var header = JwsHeader.with(org.springframework.security.oauth2.jose.jws.SignatureAlgorithm.RS256)
                 .keyId("test-key").build();

@@ -28,6 +28,11 @@ policies:
           - ['alertname', '=', 'RouterManagerCommandStuck']
         group_by: ['command_id']
         mute_time_intervals: [router-manager-always]
+      - receiver: grafana-default-email
+        object_matchers:
+          - ['alertname', '=', 'OrchestrationManualReview']
+        group_by: ['alertname']
+        mute_time_intervals: [router-manager-always]
 
 groups:
   - orgId: 1
@@ -60,6 +65,18 @@ groups:
               queryType: instant
               intervalMs: 1000
               maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
           - refId: C
             datasourceUid: __expr__
             model:
@@ -68,7 +85,7 @@ groups:
               datasource:
                 type: __expr__
                 uid: __expr__
-              expression: A
+              expression: B
               conditions:
                 - evaluator:
                     params: [0]
@@ -76,7 +93,7 @@ groups:
                   operator:
                     type: and
                   query:
-                    params: [A]
+                    params: [B]
                   reducer:
                     type: last
                   type: query

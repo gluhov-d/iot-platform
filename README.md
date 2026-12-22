@@ -131,7 +131,7 @@ MinIO. Там же лежат данные наблюдаемости (Mimir, Lo
 | Grafana / Mimir / Loki / Tempo / Alloy | 11.2.0 / 3.2.6 / 3.1.1 / 2.6.0 / v1.4.2 |
 | MinIO (`pgsty/minio`) и клиент `mc` (`pgsty/mc`) | RELEASE.2026-08-04T00-00-00Z / RELEASE.2026-11-12T00-00-00Z |
 | AWS SDK for Java v2 (S3, failed-events-processor) | 2.59.7 |
-| Avro-схемы (`avros`, артефакт в Nexus) | 1.5.0 (`FailedEvent`; поле `headerList` с 1.5.0) |
+| Avro-схемы (`avros`, артефакт в Nexus) | 1.6.0 (`DeviceInfo.agentVersionChange` с 1.6.0; `FailedEvent`; поле `headerList` с 1.5.0) |
 | kafka-exporter | v1.9.0 |
 | postgres-exporter (шарды и реплики; платформенный экспортёр `postgres` — v0.15.0) | v0.20.1 (v0.15.0 не работает с PostgreSQL 18) |
 | Testcontainers | 2.x (версию задаёт Spring Boot) |
@@ -285,19 +285,20 @@ iot-platform/
 | Файл | Запись | Поля |
 |---|---|---|
 | `avros/avro/device-event.avsc` | `DeviceEvent` | `eventId`, `deviceId`, `timestampMs` (Unix ms), `eventType`; необязательные, `default: null`: `device` (`DeviceSnapshot`), `sourceSystem`, `payload` |
-| `avros/avro/device-info.avsc` | `DeviceInfo` | `deviceId`, `emittedAtMs` (время публикации); `eventType` (`DeviceUpsertEventType`, `default: SNAPSHOT`); необязательные: `eventId`, `eventTimeMs`, `device` (`DeviceSnapshot`), `operation` (`OperationType`, с 1.3.0; `null` по умолчанию) |
+| `avros/avro/device-info.avsc` | `DeviceInfo` | `deviceId`, `emittedAtMs` (время публикации); `eventType` (`DeviceUpsertEventType`, `default: SNAPSHOT`); необязательные: `eventId`, `eventTimeMs`, `device` (`DeviceSnapshot`), `operation` (`OperationType`, с 1.3.0; `null` по умолчанию), `sourceSystem`, `payload`, `agentVersionChange` (`AgentVersionChange`, с 1.6.0; `null` по умолчанию) |
 | `avros/avro/device-snapshot.avsc` | `DeviceSnapshot` | данные устройства: `deviceId`, `tenantId`, `deviceType`, `status` (`DeviceStatus`), `settings`, `sensors`, `attributes`; необязательные: `ownerId`, `serialNumber`, `manufacturer`, `model`, `firmwareVersion`, `name`, `osName`, `osVersion`, `registeredAtMs`, `lastSeenAtMs` |
 | `avros/avro/failed-event.avsc` | `FailedEvent` (с 1.4.0; `headerList` с 1.5.0) | `sourceService`, `sourceTopic`, `sourcePartition`, `sourceOffset`, `sourceTimestamp`, `failedAt`, `errorCode` (`ErrorCode`, `default: UNKNOWN`), `errorType` (`ErrorType`, `default: PERMANENT`), `description`, `attempts`; необязательные: `traceId`, `key` и `value` (исходные байты), `headers` (устарело с 1.5.0, для читателей 1.4.0), `headerList` (с 1.5.0: заголовки по порядку, с повторами и `null`), `deviceId` (раздел 23) |
 
 Версии: `1.0.0` — схемы приёма событий; `1.1.0` — снимок устройства (`DeviceSnapshot`, блок `device` в `DeviceEvent`
 и `DeviceInfo`); `1.2.0` — имя, операционная система и её версия (`name`, `osName`, `osVersion`); `1.3.0` — `operation` в `DeviceInfo`
-(`CREATE` / `UPDATE` / `DELETE` от device-service; `null` у событий роутера). Новые поля
+(`CREATE` / `UPDATE` / `DELETE` от device-service; `null` у событий роутера); `1.6.0` — `agentVersionChange` в `DeviceInfo`
+(`operationId`, `stepId`, `action`, `targetVersion`; `null` по умолчанию). Новые поля
 необязательные и со значением по умолчанию, существующие не удалялись и не переименовывались: сообщение предыдущей
 версии читается новой схемой и наоборот (в сервисах это проверяет `ContractCompatibilityTest`).
 
 Namespace — `com.github.gluhov.iotplatform.events.avro`. Классы `SpecificRecord` сервис получает зависимостью
 `com.github.gluhov.iotplatform:avros:<avrosVersion>` из Nexus (`avrosVersion` — в
-`services/*/build.gradle.kts`, сейчас `1.3.0` во всех трёх сервисах — явная версия, без `+` и диапазонов); сервис классы
+`services/*/build.gradle.kts`, сейчас `1.6.0` во всех сервисах — явная версия, без `+` и диапазонов); сервис классы
 не генерирует.
 `stringType = String`: иначе поля были бы `CharSequence`, при чтении приходил бы `org.apache.avro.util.Utf8`
 и `equals` со строкой ломался бы.
@@ -586,10 +587,10 @@ docker compose -f infrastructure/docker-compose.yaml up -d
 
 # router-manager (раздел 24): postgres, router-manager-db-init, db-migrator-router-manager, protos-publish, router-manager ×2
 # со стеком наблюдаемости: + mimir, grafana, loki, tempo, alloy, kafka-exporter, postgres-exporter шардов и реплик
-docker compose -f infrastructure/docker-compose.yaml --profile observability up -d
+docker compose --env-file .env -f infrastructure/docker-compose.yaml --profile observability up -d
 ```
 
-То же через Makefile — с ожиданием healthy и понятным кодом выхода:
+То же через Makefile — он задаёт корневой `.env` и Compose-файл явно, ждёт завершения init-задач и healthchecks и печатает фактические адреса:
 
 ```bash
 make up                       # базовый стенд: Nexus -> публикация avros -> регистрация схем -> миграции -> сервисы
@@ -2044,3 +2045,68 @@ RM_LOAD_CONFIRM_DISPOSABLE=yes RM_LOAD_RESTART_POSTGRES=yes make rm-load
 выдачи p50 — 558,5 мс при опросе и 8,3 мс при потоке, но поток с резервной проверкой раз в 5 с дал в 2,9 раза больше запросов к
 базе (12 598 против 4362). При 2000 роутерах результат зависит от загрузки хоста (раздел 3 документа), поэтому на одном хосте
 число роутеров лучше брать с запасом по процессору (`RM_LOAD_ROUTERS=1000`) и остановить сервисы, не участвующие в опросе.
+
+## 25. API Orchestrator: запуск, smoke и ручная сверка MANUAL_REVIEW
+
+API Orchestrator и `event-service` входят в базовый Compose-стенд. Публичный API — HTTPS на хостовом порту `API_ORCHESTRATOR_PORT` (в `.env.example` — `8086`, origin — `https://localhost:8086`). TLS-файлы `server.crt` и `server.key` монтируются из `API_ORCHESTRATOR_TLS_DIR`; секреты/ключи задаются только в локальном `.env`, не в документации. Приложение слушает HTTPS внутри контейнера на 8080, management HTTP — на 8081 и наружу не публикуется. Адреса и настройки сверяйте с `.env.example`; запустить с ожиданием готовности можно так:
+
+```bash
+make up                         # базовый стенд, включая event-service и api-orchestrator
+make up PROFILES=observability  # дополнительно Alloy/Grafana/Mimir/Loki/Tempo
+make health
+make urls
+```
+
+Для прямого Compose используйте корневой env-файл явно, чтобы не получить пустые подстановки; Compose-файл и профиль соответствуют Makefile:
+
+```bash
+docker compose --env-file .env -f infrastructure/docker-compose.yaml ps api-orchestrator event-service
+# Фактический порт опубликованного HTTPS API:
+docker compose --env-file .env -f infrastructure/docker-compose.yaml port api-orchestrator 8080
+```
+
+`API_ORCHESTRATOR_SAGA_REVIEW_INTERVAL=30s` задаёт период сверки числа открытых инцидентов с Axon, а не срок операции. Срок задаёт `API_ORCHESTRATOR_SAGA_DEADLINE`. Для сквозной проверки на отдельном стенде используйте `ORCHESTRATION_TRACE_PROBABILITY=1.0`.
+
+### Smoke
+
+`make orchestration-quick-check` — проверка уже поднятого стенда, а не запуск инфраструктуры. Запускайте только на отдельном Compose-проекте `iot-smoke-*`, с заранее подготовленным устройством и локально заданными тестовыми учётными данными/версиями. Нужны переменные из `.env.example` и дополнительные `ORCH_SMOKE_DEVICE_ID`, `ORCH_SMOKE_TARGET_VERSION`, `ORCH_SMOKE_OTHER_VERSION`; сценарий управляемого отказа также требует `ORCH_SMOKE_FAILURE` (`event-read` или `event-rejected`) и `ORCH_SMOKE_FAILURE_CONFIRM`, совпадающий с уникальным `COMPOSE_PROJECT_NAME`. Smoke проверяет HTTPS-сессию, права и CSRF, чтение, идемпотентность старта, смену payload с тем же ключом, статус операции и затем ожидает `SUCCEEDED`; управляемый `event-read` проверяет частичный ответ и в `finally` снимает `docker pause` с проверенного контейнера, а `event-rejected` временно направляет `event-service` на недоступный путь Schema Registry и ожидает `ROLLED_BACK` после `CANCELLED` и `RESTORE` (сценарий ниже). Это не заменяет ручную сверку `MANUAL_REVIEW` и восстановление после перезапуска. Не выполняйте smoke на общем или рабочем проекте Compose.
+
+Для проверки компенсации подготовьте устройство с привязанным роутером без активного агента. При частном центре сертификации укажите `ORCH_SMOKE_CA_FILE`. Экспортируйте переменные smoke и имя одноразового проекта. Следующий сценарий временно меняет адрес Schema Registry только у `event-service`. Ошибка сериализации до отправки в Kafka позволяет отменить ещё не выданную команду.
+
+```bash
+(
+  set -eu
+  case "${COMPOSE_PROJECT_NAME:-}" in iot-smoke-*) ;; *) exit 1 ;; esac
+  compose() { docker compose --env-file .env -p "$COMPOSE_PROJECT_NAME" -f infrastructure/docker-compose.yaml "$@" up -d --no-build --no-deps --wait event-service; }
+  trap 'compose' EXIT
+  compose -f infrastructure/docker-compose.event-rejected.yaml
+  ORCH_SMOKE_FAILURE=event-rejected ORCH_SMOKE_FAILURE_CONFIRM="$COMPOSE_PROJECT_NAME" make orchestration-quick-check
+)
+```
+
+Ожидается `ROLLED_BACK` после выхода пользователя. Сверьте `CANCELLED` у router-manager, `APPLIED` у RESTORE и прежнюю версию в реестре. В Tempo найдите исходный POST и `CancelCommand` по одному `traceId`. После возврата штатной конфигурации проверьте здоровье `event-service`. В обычном сценарии `SUCCEEDED` означает принятие обновления, а не установку на устройстве.
+
+### Операторская сверка MANUAL_REVIEW
+
+`MANUAL_REVIEW` означает неопределённый или небезопасный автоматический исход, а не разрешение повторить запрос. Операция продолжает занимать устройство. Активный инцидент виден в Grafana: правило `OrchestrationManualReview` в папке `IoT Platform` переходит в `Alerting`, а панель «MANUAL_REVIEW сейчас» показывает gauge `orchestration_manual_review`; внешняя доставка уведомлений в этой конфигурации не настроена, сигнал — состояние Grafana. Сначала найдите `operationId` по `Location`/статусу, затем сверьте неизменяемую историю Axon и реальные эффекты у владельцев:
+
+1. По истории операции подтвердите `deviceId`, текущий шаг, `stepId`, `AttemptStarted`, `commandId`/`request_id`, `eventId` и причину ручной проверки. Не считайте отсутствие ответа доказательством отсутствия эффекта.
+2. Сверьте SET и запись/журнал версии на primary по `deviceId` и `stepId`; для команды проверьте `routerId` + `request_id` и фактический статус у router-manager; для EVENT найдите `eventId=operationId` и сопоставьте устройство, тип, источник, время и payload. Учитывайте, что GET на чтение модели может отставать.
+3. Если операция не завершилась, примените необходимые штатные действия владельцев сервиса по подтверждённому состоянию. Не повторяйте POST, CREATE, CANCEL или RESTORE «на всякий случай». При конфликте версии/владельца не перезаписывайте новое состояние.
+4. Только после сверки и устранения неоднозначности зафиксируйте решение операторской командой в контейнере `api-orchestrator`:
+
+```bash
+docker compose --env-file .env -f infrastructure/docker-compose.yaml exec -T api-orchestrator \
+  java -cp 'BOOT-INF/classes:BOOT-INF/lib/*' \
+  com.github.gluhov.iotplatform.orchestrator.config.ResolveAgentReview \
+  --reconciled operationId deviceId operatorId incidentId
+```
+
+Подставьте UUID операции, точный `deviceId`, идентификатор оператора и номер инцидента. При успехе команда печатает `RESOLVED_MANUALLY`; проверьте статус операции и снижение `orchestration_manual_review` после сверки. При конфликте заново прочитайте историю. Не освобождайте устройство прямой правкой БД.
+
+### Снимки стенда
+
+* RED/USE, переходы и компенсации саги, состояние breaker-ов и gauge `MANUAL_REVIEW` — `docs/screenshots/grafana-api-orchestrator.png`;
+* RED HTTP и USE пулов ClickHouse, Kafka producer и executor — `docs/screenshots/grafana-event-service.png`;
+* одна трасса компенсации `event-rejected` через все пять сервисов с `CreateCommand` и `CancelCommand` — `docs/screenshots/tempo-trace-agent-update.png`;
+* обезличенная запись сессии в Redis (ключ, TTL и зашифрованное AES-GCM значение без открытых токенов) — `docs/screenshots/redis-session-redacted.png`.

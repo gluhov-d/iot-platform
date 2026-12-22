@@ -39,6 +39,12 @@ rules:
           standard:
             shardingColumn: device_id
             shardingAlgorithmName: device_id_hash
+      device_agent_changes:
+        actualDataNodes: shard_0.device_agent_changes,shard_1.device_agent_changes
+        databaseStrategy:
+          standard:
+            shardingColumn: device_id
+            shardingAlgorithmName: device_id_hash
       processed_device_events:
         actualDataNodes: shard_0.processed_device_events,shard_1.processed_device_events
         databaseStrategy:
@@ -47,7 +53,7 @@ rules:
             shardingAlgorithmName: device_id_hash
     # Связанные таблицы: журнал устройства всегда на шарде устройства, запросы к обеим - на один узел
     bindingTables:
-      - devices,processed_device_events
+      - devices,processed_device_events,device_agent_changes
     shardingAlgorithms:
       # Хеш по device_id: |hashCode| % 2 - тот же расчёт, что у встроенного HASH_MOD.
       # HASH_MOD в 5.5.3 разрешён только для autoTables (они дают таблицы devices_0/devices_1 - разную схему шардов),

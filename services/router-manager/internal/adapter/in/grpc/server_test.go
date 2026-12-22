@@ -42,6 +42,8 @@ const (
 type fakeAdmin struct {
 	create func(ctx context.Context, in model.NewCommand) (model.Command, bool, error)
 	get    func(ctx context.Context, id string) (model.Command, error)
+	find   func(ctx context.Context, routerID, requestID string) (model.Command, error)
+	cancel func(ctx context.Context, id string) (model.Command, error)
 }
 
 func (f *fakeAdmin) Create(ctx context.Context, in model.NewCommand) (model.Command, bool, error) {
@@ -50,6 +52,14 @@ func (f *fakeAdmin) Create(ctx context.Context, in model.NewCommand) (model.Comm
 
 func (f *fakeAdmin) Get(ctx context.Context, id string) (model.Command, error) {
 	return f.get(ctx, id)
+}
+
+func (f *fakeAdmin) FindByRequestID(ctx context.Context, routerID, requestID string) (model.Command, error) {
+	return f.find(ctx, routerID, requestID)
+}
+
+func (f *fakeAdmin) Cancel(ctx context.Context, id string) (model.Command, error) {
+	return f.cancel(ctx, id)
 }
 
 type fakeAgent struct {
@@ -416,6 +426,75 @@ func createCall(ctx context.Context, c routerv1.RouterAdminServiceClient) error 
 func getCall(ctx context.Context, c routerv1.RouterAdminServiceClient) error {
 	_, err := c.GetCommand(ctx, &routerv1.GetCommandRequest{CommandId: cmdID})
 	return err
+}
+
+func findCall(ctx context.Context, c routerv1.RouterAdminServiceClient) error {
+	_, err := c.FindCommandByRequestId(ctx, &routerv1.FindCommandByRequestIdRequest{RouterId: routerID, RequestId: "req-1"})
+	return err
+}
+
+func cancelCall(ctx context.Context, c routerv1.RouterAdminServiceClient) error {
+	_, err := c.CancelCommand(ctx, &routerv1.CancelCommandRequest{CommandId: cmdID})
+	return err
+}
+
+func TestFindAndCancelMapDomainResults(t *testing.T) {
+	createdAt := time.Unix(100, 0)
+	var gotRouter, gotRequest, gotCommand string
+	admin := &fakeAdmin{
+		find: func(_ context.Context, rid, requestID string) (model.Command, error) {
+			gotRouter, gotRequest = rid, requestID
+			return model.Command{ID: cmdID, RouterID: rid, Type: model.TypeUpdateAgent, Status: model.StatusNew, CreatedAt: createdAt}, nil
+		},
+		cancel: func(_ context.Context, commandID string) (model.Command, error) {
+			gotCommand = commandID
+			return model.Command{ID: commandID, Status: model.StatusCancelled}, nil
+		},
+	}
+	h := start(t, startOpts{admin: admin})
+	client := routerv1.NewRouterAdminServiceClient(h.conn)
+
+	found, err := client.FindCommandByRequestId(adminCtx(context.Background(), adminAuthz), &routerv1.FindCommandByRequestIdRequest{
+		RouterId: routerID, RequestId: "req-1",
+	})
+	if err != nil {
+		t.Fatalf("FindCommandByRequestId: %v", err)
+	}
+	if gotRouter != routerID || gotRequest != "req-1" || found.GetCommand().GetCommandId() != cmdID ||
+		found.GetCommand().GetStatus() != routerv1.CommandStatus_COMMAND_STATUS_NEW || !found.GetCommand().GetCreatedAt().AsTime().Equal(createdAt) {
+		t.Fatalf("lookup input/response = (%q,%q)/%v", gotRouter, gotRequest, found)
+	}
+
+	cancelled, err := client.CancelCommand(adminCtx(context.Background(), adminAuthz), &routerv1.CancelCommandRequest{CommandId: cmdID})
+	if err != nil || gotCommand != cmdID || cancelled.GetStatus() != routerv1.CommandStatus_COMMAND_STATUS_CANCELLED {
+		t.Fatalf("cancel input/response = %q/%v, err=%v", gotCommand, cancelled, err)
+	}
+}
+
+func TestFindAndCancelMapDomainErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(context.Context, routerv1.RouterAdminServiceClient) error
+		admin *fakeAdmin
+		want codes.Code
+	}{
+		{"lookup not found", findCall, &fakeAdmin{find: func(context.Context, string, string) (model.Command, error) { return model.Command{}, model.ErrNotFound }}, codes.NotFound},
+		{"lookup invalid router", findCall, &fakeAdmin{find: func(context.Context, string, string) (model.Command, error) { return model.Command{}, &model.InvalidFieldError{Field: "router_id", Rule: "invalid"} }}, codes.InvalidArgument},
+		{"lookup unavailable", findCall, &fakeAdmin{find: func(context.Context, string, string) (model.Command, error) { return model.Command{}, model.ErrStorageUnavailable }}, codes.Unavailable},
+		{"cancel not found", cancelCall, &fakeAdmin{cancel: func(context.Context, string) (model.Command, error) { return model.Command{}, model.ErrNotFound }}, codes.NotFound},
+		{"cancel already issued", cancelCall, &fakeAdmin{cancel: func(context.Context, string) (model.Command, error) { return model.Command{}, model.ErrAlreadyIssued }}, codes.FailedPrecondition},
+		{"cancel invalid id", cancelCall, &fakeAdmin{cancel: func(context.Context, string) (model.Command, error) { return model.Command{}, &model.InvalidFieldError{Field: "command_id", Rule: "invalid"} }}, codes.InvalidArgument},
+		{"cancel unavailable", cancelCall, &fakeAdmin{cancel: func(context.Context, string) (model.Command, error) { return model.Command{}, model.ErrStorageUnavailable }}, codes.Unavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := start(t, startOpts{admin: tt.admin})
+			err := tt.call(adminCtx(context.Background(), adminAuthz), routerv1.NewRouterAdminServiceClient(h.conn))
+			if got := status.Code(err); got != tt.want {
+				t.Fatalf("код = %v, want %v (err=%v)", got, tt.want, err)
+			}
+		})
+	}
 }
 
 func TestCreateCommandMapsRequestAndResponseFields(t *testing.T) {
