@@ -34,6 +34,32 @@ class ServiceAccountValidatorTest {
                 .isEqualTo(ServiceAccountValidator.SERVICE_TOKEN_REQUIRED);
     }
 
+    @Test
+    void givenOrchestratorClientWithoutAzp_whenValidate_thenServiceTokenRequired() {
+        var result = validator.validate(token(Map.of("client_id", "api-orchestrator-internal")));
+        assertThat(result.hasErrors()).isTrue();
+    }
+
+    @Test
+    void givenOrchestratorClientWithWrongAzp_whenValidate_thenServiceTokenRequired() {
+        var result = validator.validate(token(Map.of("client_id", "api-orchestrator-internal", "azp", "other")));
+        assertThat(result.hasErrors()).isTrue();
+    }
+
+    @Test
+    void givenOrchestratorClientWithCorrectAzp_whenValidate_thenAccepted() {
+        var result = validator.validate(token(Map.of("client_id", "api-orchestrator-internal",
+                "azp", "api-orchestrator-internal", "resource_access", Map.of(
+                        "device-service", Map.of("roles", java.util.List.of("devices.read"))))));
+        assertThat(result.hasErrors()).isFalse();
+    }
+
+    @Test
+    void givenUnknownClientWithMatchingAzp_whenValidate_thenServiceTokenRequired() {
+        var result = validator.validate(token(Map.of("client_id", "unknown", "azp", "unknown")));
+        assertThat(result.hasErrors()).isTrue();
+    }
+
     private static Jwt token(Map<String, Object> extraClaims) {
         var builder = Jwt.withTokenValue("token")
                 .header("alg", "RS256")

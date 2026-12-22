@@ -25,6 +25,15 @@ services/device-service-client/.gradle
 !services/device-service/**
 services/device-service/build
 services/device-service/.gradle
+!services/event-service-client/**
+services/event-service-client/build
+services/event-service-client/.gradle
+!services/event-service/**
+services/event-service/build
+services/event-service/.gradle
+!services/api-orchestrator/**
+services/api-orchestrator/build
+services/api-orchestrator/.gradle
 !services/failed-events-processor/**
 services/failed-events-processor/build
 services/failed-events-processor/.gradle

@@ -1,0 +1,6 @@
+# Только для одноразового стенда. Отсутствующий путь Schema Registry возвращает 404
+# при поиске схемы до отправки сообщения в Kafka. Новые темы не создаются.
+services:
+  event-service:
+    environment:
+      SCHEMA_REGISTRY_URL: http://schema-registry:${SCHEMA_REGISTRY_PORT}/smoke-no-schema

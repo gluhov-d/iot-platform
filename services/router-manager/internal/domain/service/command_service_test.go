@@ -417,6 +417,49 @@ func TestGetStoreErrorIsUnavailable(t *testing.T) {
 	}
 }
 
+// --- Find and Cancel ---
+
+func TestFindByRequestIDAndCancelAreIdempotent(t *testing.T) {
+	f := newFixture(defaultOpts)
+	created := mustCreate(t, f, routerA, requestID)
+	found, err := f.svc.FindByRequestID(context.Background(), routerA, requestID)
+	if err != nil || found.ID != created.ID || found.Status != model.StatusNew {
+		t.Fatalf("FindByRequestID = %+v, %v", found, err)
+	}
+	cancelled, err := f.svc.Cancel(context.Background(), created.ID)
+	if err != nil || cancelled.Status != model.StatusCancelled || cancelled.FinishedAt.IsZero() {
+		t.Fatalf("Cancel = %+v, %v", cancelled, err)
+	}
+	again, err := f.svc.Cancel(context.Background(), created.ID)
+	if err != nil || again.Status != model.StatusCancelled || again.ID != created.ID {
+		t.Fatalf("повтор Cancel = %+v, %v", again, err)
+	}
+}
+
+func TestCancelRejectsIssuedAndUnknown(t *testing.T) {
+	f := newFixture(defaultOpts)
+	cmd := issued(t, f, routerA, requestID)
+	if _, err := f.svc.Cancel(context.Background(), cmd.ID); !errors.Is(err, model.ErrAlreadyIssued) {
+		t.Fatalf("Cancel SENT = %v, want ErrAlreadyIssued", err)
+	}
+	if _, err := f.svc.Cancel(context.Background(), sampleUUID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("Cancel unknown = %v, want ErrNotFound", err)
+	}
+}
+
+func TestFindByRequestIDValidationAndNotFound(t *testing.T) {
+	f := newFixture(defaultOpts)
+	if _, err := f.svc.FindByRequestID(context.Background(), "bad router", requestID); !errors.Is(err, model.ErrInvalidArgument) {
+		t.Fatalf("invalid router = %v", err)
+	}
+	if _, err := f.svc.FindByRequestID(context.Background(), routerA, "bad request id"); !errors.Is(err, model.ErrInvalidArgument) {
+		t.Fatalf("invalid request = %v", err)
+	}
+	if _, err := f.svc.FindByRequestID(context.Background(), routerA, requestID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("missing = %v", err)
+	}
+}
+
 // --- Report ---
 
 const sampleUUID = "0190f0a2-7c1e-7d4a-9b3e-5f6a7b8c9d0e"

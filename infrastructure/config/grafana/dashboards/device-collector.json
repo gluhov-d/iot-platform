@@ -1178,6 +1178,10 @@
           "legendFormat": "{{result}}"
         }
       ]
-    }
+    },
+    {"id": 900, "type": "timeseries", "title": "CPU процесса", "gridPos": {"x": 0, "y": 65, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []}, "targets": [{"refId": "A", "expr": "process_cpu_usage{job=\"device-collector-service\"}"}]},
+    {"id": 901, "type": "timeseries", "title": "Заблокированные потоки JVM", "gridPos": {"x": 12, "y": 65, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "jvm_threads_states_threads{job=\"device-collector-service\",state=\"blocked\"}"}]},
+    {"id": 902, "type": "timeseries", "title": "Память кучи, по экземплярам", "gridPos": {"x": 0, "y": 73, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by(instance) (jvm_memory_used_bytes{job=\"device-collector-service\",area=\"heap\"})"}]},
+    {"id": 903, "type": "timeseries", "title": "Недоступные экземпляры", "gridPos": {"x": 12, "y": 73, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "1 - up{job=\"device-collector-service\"}"}]}
   ]
 }

@@ -2,6 +2,8 @@ package com.github.gluhov.iotplatform.devicecollector.domain.service;
 
 import com.github.gluhov.iotplatform.devicecollector.domain.exception.DeviceNotStoredException;
 import com.github.gluhov.iotplatform.devicecollector.domain.exception.StorageAccessException;
+import com.github.gluhov.iotplatform.devicecollector.domain.model.AgentVersionChange;
+import com.github.gluhov.iotplatform.devicecollector.domain.model.AgentVersionChangeResult;
 import com.github.gluhov.iotplatform.devicecollector.domain.model.CommandType;
 import com.github.gluhov.iotplatform.devicecollector.domain.model.DeviceChange;
 import com.github.gluhov.iotplatform.devicecollector.domain.model.DeviceRecord;
@@ -56,6 +58,7 @@ public class DeviceRegistryService implements ProcessDeviceInfoUseCase {
     private final DeviceMetrics metrics;
     private final ObservationRegistry observationRegistry;
     private final DeviceCacheInvalidator cache;
+    private final ApplyAgentVersionChange applyAgentVersionChange;
 
     @Override
     public ProcessingResult process(String key, DeviceInfo info, MessagePosition position) {
@@ -67,6 +70,18 @@ public class DeviceRegistryService implements ProcessDeviceInfoUseCase {
         String outcome = FailureReason.ERROR.label();
         try {
             step("validate").observe(() -> validator.validate(key, info));
+            if (info.getAgentVersionChange() != null) {
+                var avc = info.getAgentVersionChange();
+                AgentVersionChange command = new AgentVersionChange(info.getDeviceId(), avc.getOperationId(), avc.getStepId(),
+                        AgentVersionChange.Action.valueOf(avc.getAction().name()), avc.getTargetVersion(),
+                        Instant.ofEpochMilli(info.getEmittedAtMs()));
+                AgentVersionChangeResult applied = applyAgentVersionChange.apply(command);
+                ProcessingResult result = new ProcessingResult(applied.applied() ? ProcessingOutcome.APPLIED
+                        : ProcessingOutcome.IGNORED, ProcessingResult.UNKNOWN_SHARD, 0L);
+                metrics.processed(result.outcome());
+                outcome = result.outcome().label();
+                return result;
+            }
             DeviceChange change = mapper.toChange(info, position);
             ProcessingResult result = store(change);
             metrics.processed(result.outcome());

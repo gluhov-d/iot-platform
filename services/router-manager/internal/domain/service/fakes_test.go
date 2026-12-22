@@ -44,7 +44,7 @@ type fakeStore struct {
 	order []string
 	seq   int
 
-	createErr, issueErr, getErr, reportErr, countsErr error
+	createErr, issueErr, getErr, findErr, cancelErr, reportErr, countsErr error
 	counts                                            map[model.Status]int64
 
 	// afterEmptyIssue — выполняется один раз после чтения «команды нет», до возврата из IssueNext.
@@ -112,6 +112,40 @@ func (s *fakeStore) Get(_ context.Context, commandID string) (model.Command, err
 	if !ok {
 		return model.Command{}, model.ErrNotFound
 	}
+	return *c, nil
+}
+
+func (s *fakeStore) FindByRequestID(_ context.Context, routerID, requestID string) (model.Command, error) {
+	s.note("find")
+	if s.findErr != nil {
+		return model.Command{}, s.findErr
+	}
+	for _, id := range s.order {
+		c := s.cmds[id]
+		if c.RouterID == routerID && c.RequestID == requestID {
+			return *c, nil
+		}
+	}
+	return model.Command{}, model.ErrNotFound
+}
+
+func (s *fakeStore) Cancel(_ context.Context, commandID string) (model.Command, error) {
+	s.note("cancel")
+	if s.cancelErr != nil {
+		return model.Command{}, s.cancelErr
+	}
+	c, ok := s.cmds[commandID]
+	if !ok {
+		return model.Command{}, model.ErrNotFound
+	}
+	if c.Status == model.StatusCancelled {
+		return *c, nil
+	}
+	if c.Status != model.StatusNew || !c.SentAt.IsZero() {
+		return model.Command{}, model.ErrAlreadyIssued
+	}
+	c.Status = model.StatusCancelled
+	c.FinishedAt = s.clock.now
 	return *c, nil
 }
 

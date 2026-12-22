@@ -1,0 +1,15 @@
+spring:
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  kafka:
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+      properties:
+        "[auto.register.schemas]": false
+        "[schema.registry.url]": ${SCHEMA_REGISTRY_URL}
+        "[max.block.ms]": ${EVENT_KAFKA_MAX_BLOCK_MS}
+        "[delivery.timeout.ms]": ${EVENT_KAFKA_DELIVERY_TIMEOUT_MS}
+        "[request.timeout.ms]": ${EVENT_KAFKA_REQUEST_TIMEOUT_MS}

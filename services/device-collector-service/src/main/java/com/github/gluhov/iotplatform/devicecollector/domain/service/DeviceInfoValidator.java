@@ -44,12 +44,26 @@ public class DeviceInfoValidator {
         if (info.getEventTimeMs() != null) {
             requireTime(info.getEventTimeMs(), "eventTimeMs");
         }
-        // UNKNOWN - символ новее схемы сервиса: команду неизвестного вида применять нельзя
+        // UNKNOWN допустим только для команды смены desired agent version (схема Avro 1.5.0).
         if (info.getOperation() == OperationType.UNKNOWN) {
-            throw new InvalidDeviceInfoException("operation UNKNOWN: command is newer than this service's schema");
+            var change = info.getAgentVersionChange();
+            if (change == null || info.getDevice() != null || info.getEventId() == null
+                    || change.getOperationId() == null || change.getOperationId().isBlank()
+                    || change.getStepId() == null || change.getStepId().isBlank() || change.getAction() == null
+                    || !info.getEventId().equals(change.getStepId())) {
+                throw new InvalidDeviceInfoException("operation UNKNOWN requires a valid agentVersionChange and no device snapshot");
+            }
+            if (change.getAction() == com.github.gluhov.iotplatform.events.avro.AgentVersionChangeAction.SET) {
+                requireText(change.getTargetVersion(), "targetVersion");
+            } else if (change.getTargetVersion() != null) {
+                throw new InvalidDeviceInfoException("RESTORE must not supply targetVersion");
+            }
+        } else if (info.getAgentVersionChange() != null) {
+            throw new InvalidDeviceInfoException("agentVersionChange requires operation UNKNOWN");
         }
         // Создание и изменение без данных устройства не к чему применить; удаление обходится без снимка
-        if (info.getOperation() != null && info.getOperation() != OperationType.DELETE && info.getDevice() == null) {
+        if (info.getOperation() != null && info.getOperation() != OperationType.DELETE
+                && info.getOperation() != OperationType.UNKNOWN && info.getDevice() == null) {
             throw new InvalidDeviceInfoException("device is required for " + info.getOperation());
         }
         if (info.getDevice() != null) {

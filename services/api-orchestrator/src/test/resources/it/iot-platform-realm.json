@@ -1,0 +1,8 @@
+{
+  "realm": "iot-platform",
+  "enabled": true,
+  "sslRequired": "none",
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "clients": []
+}
