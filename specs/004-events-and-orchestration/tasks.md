@@ -15,7 +15,7 @@
 - [X] R10-09 (T019) Выйти после старта и возобновить сагу с истёкшим сервисным JWT: новая авторизация по audience, тот же traceId вплоть до CancelCommand.
 - [X] R10-10 (T001) Перезапустить обработчик с незакрытым шагом: состояние из журнала Axon, позиция из TokenStore, команда из router-manager, нет повторной отправки.
 
-**Проверки реализации:** адресные IT владельцев и сквозные сценарии T016/T020; R10-01…R10-10 подтверждены тестами и стендовыми проверками (см. «Результат converge»). T021 — публикация в Nexus человеком.
+**Проверки реализации:** адресные IT владельцев и сквозные сценарии T016/T020; R10-01…R10-10 подтверждены тестами и стендовыми проверками (см. «Результат converge»). T021 выполнена: опубликованы `avros 1.6.0`, `protos 1.2.0`, `device-service-client 1.1.0`, `event-service-client 1.0.0`; тег `avros/v1.6.0` отправлен.
 
 ## Фаза 1. Основание
 
@@ -59,7 +59,7 @@
 - [X] T018 Описать сетевой доступ, realm, Axon volume, роли, двухэтапные образы и новый smoke target в `infrastructure/docker-compose.yaml`, `.env.example`, `Makefile`, `services/event-service/Dockerfile`, `services/api-orchestrator/Dockerfile` (FR-010).
 - [X] T019 [P] Сделать RED/USE приложений и журналы/трейсы, alert `MANUAL_REVIEW` в `infrastructure/config/grafana/dashboards/{api-orchestrator,event-service,events-collector,device-collector,device-service,failed-events-processor,router-manager}.json`, `infrastructure/config/alloy/config.alloy` (FR-011).
 - [X] T020 [P] Написать воспроизводимую проверку управляемого отказа и runbook для зависшей операции в `infrastructure/scripts/orchestration-quick-check.sh`, `README.md`; оформить Converged в `specs/004-events-and-orchestration/tasks.md` только по реальному результату (FR-008, FR-010, FR-011, FR-012).
-- [ ] T021 Опубликовать новые версии `avros/`, `protos/`, `services/device-service-client/`, `services/event-service-client/` в Nexus. Публикация отдельно от Compose smoke, без перезаписи версий (FR-002, FR-005, FR-010).
+- [X] T021 Опубликовать новые версии `avros/`, `protos/`, `services/device-service-client/`, `services/event-service-client/` в Nexus. Публикация отдельно от Compose smoke, без перезаписи версий (FR-002, FR-005, FR-010).
 - [X] T022 Приложить безопасные снимки к `docs/screenshots/` (FR-011, FR-012).
 
 **Проверки реализации:** `make check`, `make orchestration-quick-check` и проверка по [матрице восстановления](recovery.md). US1 и серверная часть US2 тестируются отдельно; композиция US2 требует US1, US3 требует US1 и публикацию события из US2. R1–R5 должны быть подтверждены до зависящей реализации.
@@ -74,4 +74,4 @@
 - Стенд `iot-smoke-m720`: `make check ENV_FILE=.env.example` — OK; `make orchestration-quick-check` — `happy-path` PASS; `event-read` PASS (включая 429 + `Retry-After` и снятие паузы); `event-rejected` PASS (`ROLLED_BACK` после logout, штатный `event-service` возвращён); ручной сценарий: pause `device-collector-service` → 202, `ACCEPTED`/`RUNNING` → `MANUAL_REVIEW` (`DEADLINE_EXCEEDED`) → `ResolveAgentReview` → `RESOLVED_MANUALLY` → unpause → следующее обновление того же устройства `SUCCEEDED`.
 - Матрица восстановления AC-01…AC-08 и R10-01…R10-10 сверена с тестами; добавлены проверки ABA-возврата версии, восстановления `null`, повтора `RESTORE`, сохранения `oldVersion`/`routerId` после `APPLIED` и обновления сервисного JWT после TTL (`ServiceTokenClientTest`). Аудит покрытия выполнен отдельным исполнителем; его замечания перепроверены по коду и тестам, подтверждённые пробелы закрыты тестами.
 
-**Статус: Converged** по FR-001…FR-012 (реализация и проверки на ветке). Вне выполнения остаётся только T021 — публикация новых версий `avros/`, `protos/`, `services/device-service-client/`, `services/event-service-client/` в Nexus человеком, без перезаписи версий. `make avros-check` и `make protos-check` требуют поднятого Nexus с предыдущими релизами и на одноразовом стенде без Nexus не перезапускались. В Git ничего не коммитилось и не публиковалось.
+**Статус: Converged** по FR-001…FR-012 (реализация и проверки на ветке). T021 выполнена 2026-12-22: в Nexus стенда опубликованы `avros 1.6.0`, `protos 1.2.0`, `device-service-client 1.1.0`, `event-service-client 1.0.0`; тег `avros/v1.6.0` создан и отправлен, коммит `f1fb2a4` отправлен в `seventh-module`. `make avros-check` и `make protos-check` требуют поднятого Nexus с предыдущими релизами и на одноразовом стенде не перезапускались.
