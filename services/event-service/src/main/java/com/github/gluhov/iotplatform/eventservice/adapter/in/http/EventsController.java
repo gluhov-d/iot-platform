@@ -19,6 +19,7 @@ import java.time.ZoneOffset;
 
 @RestController
 class EventsController implements EventsApi {
+    private static final java.util.regex.Pattern DEVICE_ID = java.util.regex.Pattern.compile("^[^/\\s]+$");
     private final ClickHouseEventReader reader;
     private final KafkaEventPublisher publisher;
     private final ObjectMapper mapper;
@@ -35,6 +36,9 @@ class EventsController implements EventsApi {
 
     @Override public ResponseEntity<EventPage> listDeviceEvents(String deviceId, OffsetDateTime from,
             OffsetDateTime to, Integer limit, String cursor) {
+        if (deviceId == null || deviceId.isEmpty() || deviceId.length() > 128 || !DEVICE_ID.matcher(deviceId).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        }
         return ResponseEntity.ok(reader.list(deviceId, from, to, limit, cursor));
     }
 

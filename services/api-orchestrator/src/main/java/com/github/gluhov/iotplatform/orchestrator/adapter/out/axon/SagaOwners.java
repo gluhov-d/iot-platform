@@ -36,7 +36,12 @@ public final class SagaOwners implements SagaWorker.Owner {
                         stepId(state, "agent-restore"), null, state.accepted().traceparent(), lookup).block());
             };
         } catch (RuntimeException failure) {
-            // Сбой транспорта/клиента не является доказательством отказа операции владельца.
+            // Отказ до отправки (breaker, bulkhead, служебный токен) — доказанный отказ шага, а не неизвестный исход.
+            if (com.github.gluhov.iotplatform.orchestrator.config.OutboundPolicy.notSent(failure)
+                    && state.step() != Step.CANCEL && state.step() != Step.RESTORE) {
+                return new SagaWorker.Reply(Outcome.REJECTED, null, null, state.commandId());
+            }
+            // Сбой транспорта/клиента после отправки не является доказательством отказа операции владельца.
             return new SagaWorker.Reply(Outcome.UNKNOWN, null, null, state.commandId());
         }
     }

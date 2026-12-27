@@ -130,6 +130,88 @@ class HttpSagaClientTest {
                 .verifyComplete();
     }
 
+    @Test
+    void givenDeviceService503Series_whenChangeWrite_thenSinglePostPerCallAndBreakerOpens() {
+        var posts = new AtomicInteger();
+        var tokens = mock(ServiceTokenClient.class);
+        when(tokens.token("device-service")).thenReturn(Mono.just("device-token"));
+        var policy = new OutboundPolicy(new ResilienceConfiguration(TIMEOUT, Duration.ofMillis(1), TIMEOUT, TIMEOUT,
+                4, 2, 50, TIMEOUT, 3, Duration.ofMillis(10), 0.5));
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            posts.incrementAndGet();
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{}");
+        }).build().mutate();
+        var client = new HttpSagaClient(webClient, tokens, policy, "http://device-service", "http://event-service");
+        for (int i = 0; i < 2; i++) {
+            StepVerifier.create(client.change(OPERATION, "d-1", "step-1", "2.0",
+                            "00-11111111111111111111111111111111-2222222222222222-01", false))
+                    .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN))
+                    .verifyComplete();
+        }
+        StepVerifier.create(client.change(OPERATION, "d-1", "step-1", "2.0",
+                        "00-11111111111111111111111111111111-2222222222222222-01", false))
+                .expectError(io.github.resilience4j.circuitbreaker.CallNotPermittedException.class).verify();
+        assertThat(posts).hasValue(2);
+    }
+
+    @Test
+    void givenCommandNotAccepted_whenChangeWrite_thenRejected() {
+        var client = client(request -> response(HttpStatus.SERVICE_UNAVAILABLE, "{\"code\":\"COMMAND_NOT_ACCEPTED\"}"));
+        StepVerifier.create(client.change(OPERATION, "d-1", "step-1", "2.0",
+                        "00-11111111111111111111111111111111-2222222222222222-01", false))
+                .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.REJECTED))
+                .verifyComplete();
+    }
+
+    @Test
+    void givenEventService503Series_whenEventWrite_thenSinglePostPerCallAndBreakerOpens() {
+        var posts = new AtomicInteger();
+        var tokens = mock(ServiceTokenClient.class);
+        when(tokens.token("event-service")).thenReturn(Mono.just("event-token"));
+        var policy = new OutboundPolicy(new ResilienceConfiguration(TIMEOUT, Duration.ofMillis(1), TIMEOUT, TIMEOUT,
+                4, 2, 50, TIMEOUT, 3, Duration.ofMillis(10), 0.5));
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            posts.incrementAndGet();
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{}");
+        }).build().mutate();
+        var client = new HttpSagaClient(webClient, tokens, policy, "http://device-service", "http://event-service");
+        for (int i = 0; i < 2; i++) {
+            StepVerifier.create(client.event(OPERATION, "d-1", "2.0", "cmd-1", 1767225600000L,
+                            "00-11111111111111111111111111111111-2222222222222222-01", false))
+                    .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN))
+                    .verifyComplete();
+        }
+        StepVerifier.create(client.event(OPERATION, "d-1", "2.0", "cmd-1", 1767225600000L,
+                        "00-11111111111111111111111111111111-2222222222222222-01", false))
+                .expectError(io.github.resilience4j.circuitbreaker.CallNotPermittedException.class).verify();
+        assertThat(posts).hasValue(2);
+    }
+
+    @Test
+    void givenKeycloakUnavailable_whenChange_thenSingleTokenPostAndNoDownstreamCall() {
+        var tokenCalls = new AtomicInteger();
+        var downstream = new AtomicInteger();
+        ExchangeFunction auth = request -> {
+            tokenCalls.incrementAndGet();
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{}");
+        };
+        var policy = new OutboundPolicy(new ResilienceConfiguration(TIMEOUT, Duration.ofMillis(1), TIMEOUT, TIMEOUT,
+                4, 10, 50, TIMEOUT, 2, Duration.ofMillis(10), 0.5));
+        var tokens = new ServiceTokenClient(WebClient.builder().exchangeFunction(auth).build(), "http://auth/token",
+                "orchestrator", "secret", Duration.ofSeconds(5), TIMEOUT,
+                mock(org.springframework.security.oauth2.jwt.ReactiveJwtDecoder.class), policy);
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            downstream.incrementAndGet();
+            return response(HttpStatus.ACCEPTED, "{}");
+        }).build().mutate();
+        var client = new HttpSagaClient(webClient, tokens, policy, "http://device-service", "http://event-service");
+        StepVerifier.create(client.change(OPERATION, "d-1", "step-1", "2.0",
+                        "00-11111111111111111111111111111111-2222222222222222-01", false))
+                .expectError(OutboundPolicy.NotSentException.class).verify();
+        assertThat(tokenCalls).hasValue(1);
+        assertThat(downstream).hasValue(0);
+    }
+
     private static HttpSagaClient client(ExchangeFunction exchange) {
         var tokens = mock(ServiceTokenClient.class);
         when(tokens.token("device-service")).thenReturn(Mono.just("device-token"));

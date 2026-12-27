@@ -333,7 +333,7 @@ make nexus-up              # только Nexus (make up поднимает ег
 make registry-up       # Kafka и Schema Registry: без неё публикация в Nexus не выполняется (ниже её поднимают сами цели avros-*)
 make avros-check       # разбор схем + совместимость с Nexus и со Schema Registry (без публикации)
 make avros-release     # проверки -> сборка -> публикация (avros/scripts/publish.sh)
-make avros-up          # собрать и опубликовать текущую версию в Nexus задачей compose (make up вызывает сам)
+make avros-up          # собрать и опубликовать текущую версию в Nexus задачей compose (вручную; make up не публикует)
 make avros-bootstrap   # выпущенные версии из git-тегов, которых нет в Nexus (если сервис закреплён на старой версии)
 ```
 
@@ -382,9 +382,12 @@ make avros-bootstrap   # выпущенные версии из git-тегов, 
 `avros/vX.Y.Z`; если тег уже есть — версия выпущена, нужно поднять `version`. Тег отправляется вместе
 с веткой: `git push origin avros/vX.Y.Z`. `-SNAPSHOT` публикуется из рабочей папки и без тега.
 
-История релизов хранится в git, Nexus — только хранилище артефактов. `make up` публикует текущую версию
-(`make avros-up`), поэтому на чистом клоне и после `make clean` Nexus снова получает ту версию, от которой зависят
-сервисы. Если сервис закреплён на более старой версии, `make avros-bootstrap` проходит по тегам `avros/v*` по
+История релизов хранится в git, Nexus — только хранилище артефактов. Публикацию выполняет человек: `make up`
+не запускает `avros-publish`/`protos-publish` (они в профиле `publish` и вызываются только явно), поэтому на чистом
+клоне и после `make clean` Nexus пуст, и до `make up` нужно опубликовать `avros` (`make avros-up` или
+`make avros-release`), `protos` (`make protos-up`) и HTTP-клиенты (раздел 25, «Порядок публикации на чистом Nexus»).
+До первого запуска также подготовьте TLS-пару API-оркестратора (раздел 25).
+Если сервис закреплён на более старой версии, `make avros-bootstrap` проходит по тегам `avros/v*` по
 возрастанию версий и каждую версию, которой нет в `maven-releases`, собирает во временном `git worktree` на её теге и
 публикует — своим `build.gradle.kts`, на котором поставлен тег (параметры Schema Registry передаются, но теги,
 созданные до проверки `checkRegisteredSchemas`, её не знают: это восстановление уже выпущенных версий). Скрипту
@@ -394,9 +397,11 @@ make avros-bootstrap   # выпущенные версии из git-тегов, 
 После релиза `make avros-check` на той же версии сообщает «Версия … уже опубликована»: перед изменением схем поднимите
 `version` в `avros/build.gradle.kts`.
 
-#### Публикация и регистрация в составе `make up`
+#### Публикация avros и регистрация схем
 
-Это две одноразовые задачи compose из образа `avros/Dockerfile` (порядок — раздел 10):
+Это две одноразовые задачи compose из образа `avros/Dockerfile` (порядок — раздел 10). `avros-publish` входит в
+профиль `publish` и запускается только явной целью `make avros-up` (или `make avros-release` с хоста); `make up` её
+не вызывает. `schema-register` выполняется при `make up` и после явной публикации — повторный запуск ничего не меняет:
 
 1. `avros-publish` (`avros/scripts/container-publish.sh`) — публикует текущую версию в Nexus. Ждёт `nexus-init` и
    `schema-registry: service_healthy` (Kafka и Schema Registry поднимаются до публикации). Идемпотентна: версия
@@ -585,7 +590,7 @@ cp .env.example .env          # при необходимости поменяй
 # device-collector-service; keycloak, redis + redis-sentinel-1..3, redis-replica, device-service ×2 (раздел 22); minio, minio-init, failed-events-processor и backup-runner (раздел 23)
 docker compose -f infrastructure/docker-compose.yaml up -d
 
-# router-manager (раздел 24): postgres, router-manager-db-init, db-migrator-router-manager, protos-publish, router-manager ×2
+# router-manager (раздел 24): postgres, router-manager-db-init, db-migrator-router-manager, router-manager ×2
 # со стеком наблюдаемости: + mimir, grafana, loki, tempo, alloy, kafka-exporter, postgres-exporter шардов и реплик
 docker compose --env-file .env -f infrastructure/docker-compose.yaml --profile observability up -d
 ```
@@ -593,7 +598,7 @@ docker compose --env-file .env -f infrastructure/docker-compose.yaml --profile o
 То же через Makefile — он задаёт корневой `.env` и Compose-файл явно, ждёт завершения init-задач и healthchecks и печатает фактические адреса:
 
 ```bash
-make up                       # базовый стенд: Nexus -> публикация avros -> регистрация схем -> миграции -> сервисы
+make up                       # базовый стенд: Nexus -> сборка -> регистрация схем -> миграции -> сервисы (контракты опубликовать заранее, раздел 25)
 make nexus-up                 # только Nexus (http://localhost:8091)
 make up-obs                   # с observability
 make up PROFILES=tools        # плюс Kafka UI (http://localhost:8090)
@@ -636,9 +641,11 @@ failed-events-processor не пишет архив ошибок. Если под
 сервисы не стартуют. Причину показывает `make logs S=<контейнер>` (например, `S=schema-register`).
 
 Nexus — Maven-репозиторий, в который публикуется avros (Avro-схемы и классы платформы). Он входит в базовый
-стенд: `make up` сначала поднимает его (`make nexus-up`), затем задача compose `avros-publish` (`make avros-up`; она ждёт и
-поднимает Kafka и Schema Registry) сверяет схемы с зарегистрированными и публикует текущую версию avros
-(раздел 6) и только потом собирает и запускает остальные сервисы. Одноразовый `nexus-init` (`infrastructure/init/nexus/init-nexus.sh`) после `nexus: healthy`:
+стенд: `make up` сначала поднимает его (`make nexus-up`), затем собирает образы сервисов и запускает стенд.
+`make up` не публикует контракты: задачи `avros-publish` и `protos-publish` живут в профиле `publish` и запускаются
+только явно (`make avros-up`, `make protos-up`; `make avros-release` — с хоста), поэтому до первого `make up` на
+чистом Nexus опубликуйте `avros`, `protos` и HTTP-клиентов (раздел 25, «Порядок публикации на чистом Nexus»).
+Одноразовый `nexus-init` (`infrastructure/init/nexus/init-nexus.sh`) после `nexus: healthy`:
 
 * заменяет сгенерированный пароль `admin` на `NEXUS_ADMIN_PASSWORD`;
 * принимает EULA Community Edition — только если в `.env` стоит `NEXUS_ACCEPT_EULA=true`. Без этого Nexus отвечает
@@ -928,6 +935,7 @@ kafka-exporter. Дашборд «IoT Platform — failed-events-processor» (`fa
 | Файл | Что |
 |---|---|
 | `grafana-dashboard.png` | дашборд сервиса с метриками |
+| `grafana-events-collector.png` | дашборд events-collector-service: RED/USE, приём событий, запись в ClickHouse, outbox, лаг consumer group, failed-events и логи |
 | `tempo-trace-end-to-end.png` | сквозной трейс успешного пути events-collector-service: приём (`events process`) и публикация (`outbox publish` — дочерний спан) в одном трейсе |
 | `tempo-trace-skip.png` | пропуск публикации для уже опубликованного устройства — в трейсе своего события: `outbox publish` → `redis devices:published check` → `redis outbox:lease extend` → `append SENT version` → `append audit record`, без отправки в Kafka |
 
@@ -953,7 +961,7 @@ kafka-exporter. Дашборд «IoT Platform — failed-events-processor» (`fa
 | Файл | Что |
 |---|---|
 | `grafana-failed-events-processor.png` | дашборд failed-events-processor: экземпляры, записано в архив, поток по сервису-источнику и коду ошибки, исходы записи, задержка `s3.put-object`, отставание группы, логи |
-| `grafana-events-collector-failed-events.png` | дашборд events-collector-service: панели «В failed-events», `failed-events` по коду и типу ошибки |
+| `grafana-events-collector-failed-events.png` | дашборд events-collector-service: сводка, приём событий, `failed-events` по коду и типу ошибки, логи |
 | `grafana-device-collector-failed-events.png` | дашборд device-collector-service: `failed-events` по коду и типу ошибки |
 | `tempo-trace-failed-events.png` | сквозной трейс ошибки: `events process` → `validate` → `failed-events send` (events-collector-service) → `failed-events process` → `s3.put-object` (failed-events-processor) |
 | `grafana-minio.png` | дашборд MinIO: объём и число объектов по бакетам, запросы S3, ошибки 4xx и 5xx |
@@ -1708,19 +1716,20 @@ Go-модуль `services/router-manager`, два образа.
 cp .env.example .env              # заменить change_me_*, ROUTER_AUTH_KEYS и секреты клиентов Keycloak
 make nexus-up                     # Nexus нужен проверке protos: сверка с последним релизом в maven-releases
 make protos-check                 # buf lint и buf breaking, без публикации
-make up PROFILES=observability    # protos-up (публикация), базовый стенд и наблюдаемость
+make protos-up                    # публикация protos в Nexus вручную (make up её не запускает)
+make up PROFILES=observability    # базовый стенд и наблюдаемость
 make rm-emulator-up               # эмулятор роутеров, профиль emulator
 make rm-quick-check               # сквозная проверка (см. ниже)
 make obs-check                    # источники Grafana и запросы панелей
 ```
 
-* **Публикация protos необратима.** `make up` вызывает `protos-up` сам: версия `PROTOS_VERSION` (`1.0.0`) уходит в Nexus один раз.
+* **Публикация protos необратима.** `make up` не запускает `protos-up`: перед первым запуском на чистом Nexus опубликуйте протосы явно (`make protos-up`). Версия `PROTOS_VERSION` уходит в Nexus один раз.
   Повтор с тем же содержимым ничего не меняет; другое содержимое под той же версией отклоняется. Новые правки контракта —
   только новой версией. До публикации проверьте `make protos-check`.
 * Что поднимает `make up` для этого сервиса: `postgres` (теперь без профиля `platform`), `router-manager-db-init` (база
   `iot_commands`, роль `ROUTER_MANAGER_DB_USER`, пароль роли задаётся при каждом запуске), `db-migrator-router-manager` (миграции
   `V1__router_commands.sql` и `V2__router_auth_replay_mode.sql` — отдельно от миграций шардов; имя роли в `GRANT` подставляется
-  из `ROUTER_MANAGER_DB_USER` через плейсхолдер Flyway `router_manager_role`, в SQL литерала нет), `protos-publish`, `router-manager` ×2 (порты хоста — из диапазона
+  из `ROUTER_MANAGER_DB_USER` через плейсхолдер Flyway `router_manager_role`, в SQL литерала нет), `router-manager` ×2 (порты хоста — из диапазона
   `ROUTER_MANAGER_PORTS`; готовность — подкоманда `healthcheck`).
 * `make rm-emulator-up` — эмулятор (`router-emulator`); без него `rm-quick-check` не пройдёт.
 * Профиль `observability` добавляет Alloy (метрики и логи `router-manager`, `router-emulator`, трассы OTLP) и Grafana:
@@ -1880,7 +1889,7 @@ N от 1. Команды он получает по опросу (`EMULATOR_MODE
 | Цель | Что делает | Требует |
 |---|---|---|
 | `make protos-check` | `buf lint` и `buf breaking` против последнего релиза protos; без публикации | `make nexus-up` |
-| `make protos-up` | публикация protos в Nexus одноразовой задачей; вызывается `make up` | Nexus; версия необратима |
+| `make protos-up` | публикация protos в Nexus одноразовой задачей; запускается вручную, `make up` её не вызывает | Nexus; версия необратима |
 | `make rm-generate` | генерация `services/router-manager/internal/gen` из `protos-$(PROTOS_VERSION)` в Nexus | Nexus стенда, Docker |
 | `make rm-test` | `go test -race ./...` в контейнере `golang` | Docker; код генерируется сам, если `internal/gen` пуст |
 | `make rm-coverage` | покрытие строк пакетов домена, конфигурации, проверок и наблюдаемости, порог 70 % | Docker |
@@ -2048,7 +2057,67 @@ RM_LOAD_CONFIRM_DISPOSABLE=yes RM_LOAD_RESTART_POSTGRES=yes make rm-load
 
 ## 25. API Orchestrator: запуск, smoke и ручная сверка MANUAL_REVIEW
 
-API Orchestrator и `event-service` входят в базовый Compose-стенд. Публичный API — HTTPS на хостовом порту `API_ORCHESTRATOR_PORT` (в `.env.example` — `8086`, origin — `https://localhost:8086`). TLS-файлы `server.crt` и `server.key` монтируются из `API_ORCHESTRATOR_TLS_DIR`; секреты/ключи задаются только в локальном `.env`, не в документации. Приложение слушает HTTPS внутри контейнера на 8080, management HTTP — на 8081 и наружу не публикуется. Адреса и настройки сверяйте с `.env.example`; запустить с ожиданием готовности можно так:
+### Порядок публикации на чистом Nexus
+
+`make up` не публикует библиотеки и контракты: на чистом Nexus (после `make clean` или на новом стенде) сервисы не
+соберутся, пока версии не опубликованы. Опубликуйте артефакты по порядку и только потом поднимайте стенд:
+
+```bash
+make nexus-up
+make avros-up           # avros в Nexus (или make avros-release с хоста: проверки, публикация и тег)
+make protos-up
+make ds-client-release  # device-service-client
+source avros/scripts/nexus-env.sh
+require_nexus
+with_publisher ./gradlew --console=plain --no-daemon :services:event-service-client:build :services:event-service-client:publish -PnexusUrl="${NEXUS_URL}"
+```
+
+Отдельной цели make для `event-service-client` нет: он публикуется вручную командой выше (аналог `make ds-client-release`,
+учётная запись публикатора и адрес Nexus берутся из корневого `.env` через `avros/scripts/nexus-env.sh`). Повторная
+публикация уже выпущенной версии отклоняется — `maven-releases` не перезаписывается, поднимите `version` в
+`build.gradle.kts` модуля. После публикации `make up` сам запускает регистрацию схем (`schema-register`) и сервисы.
+
+API Orchestrator и `event-service` входят в базовый Compose-стенд. Публичный API — HTTPS на хостовом порту
+`API_ORCHESTRATOR_PORT` (в `.env.example` — `8086`, origin — `https://localhost:8086`). **До `make up`** положите в
+`API_ORCHESTRATOR_TLS_DIR` (по примеру — `/etc/iot-platform/tls`) PEM-файлы `server.crt` и `server.key`. Сертификат должен
+содержать SAN для имени из origin. Каталог монтируется только для чтения в `/run/tls`; пользователь `app` из образа
+должен читать оба файла. На Linux согласуйте владельца/группу каталога и ключа с UID/GID пользователя `app` в образе
+(`id app` в контейнере); оставьте ключ `640`, каталог `750`. Не добавляйте ключи в Git. HTTPS внутри контейнера — `8080`,
+management HTTP — `8081`, без публикации management-порта.
+
+Используйте выданную пару или создайте отдельную локальную пару для `localhost` (Bash и OpenSSL 3). Рецепт не
+перезаписывает прежнюю пару и держит ключ CA вне каталога, который будет смонтирован в контейнер:
+
+```bash
+set -eu
+umask 077
+mkdir -p "$HOME/.local/share/iot-platform"
+PKI_DIR=$(mktemp -d "$HOME/.local/share/iot-platform/pki.XXXXXX")
+TLS_DIR="$PKI_DIR/server"
+mkdir -m 750 "$TLS_DIR"
+openssl req -x509 -newkey rsa:3072 -nodes -days 30 \
+  -keyout "$PKI_DIR/local-ca.key" -out "$PKI_DIR/local-ca.crt" \
+  -subj '/CN=IoT Platform local development CA' \
+  -addext 'basicConstraints=critical,CA:TRUE' \
+  -addext 'keyUsage=critical,keyCertSign,cRLSign'
+openssl req -new -newkey rsa:3072 -nodes \
+  -keyout "$TLS_DIR/server.key" -out "$PKI_DIR/server.csr" \
+  -subj '/CN=localhost'
+printf '%s\n' 'subjectAltName=DNS:localhost' 'basicConstraints=critical,CA:FALSE' \
+  'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' \
+  > "$PKI_DIR/server.ext"
+openssl x509 -req -in "$PKI_DIR/server.csr" -CA "$PKI_DIR/local-ca.crt" \
+  -CAkey "$PKI_DIR/local-ca.key" -CAcreateserial -days 30 -sha256 \
+  -extfile "$PKI_DIR/server.ext" -out "$TLS_DIR/server.crt"
+chmod 640 "$TLS_DIR/server.key"
+chmod 644 "$TLS_DIR/server.crt"
+openssl verify -CAfile "$PKI_DIR/local-ca.crt" -verify_hostname localhost "$TLS_DIR/server.crt"
+printf 'API_ORCHESTRATOR_TLS_DIR=%s\nORCH_SMOKE_CA_FILE=%s\n' "$TLS_DIR" "$PKI_DIR/local-ca.crt"
+```
+
+Перенесите выведенный `API_ORCHESTRATOR_TLS_DIR` в env-файл стенда. Для smoke с частным CA отдельно экспортируйте
+`ORCH_SMOKE_CA_FILE`; для системно доверенного CA переменная не нужна. На одноразовом стенде с отдельным env-файлом
+используйте один и тот же `ENV_FILE` и явный `COMPOSE_PROJECT_NAME` при запуске и проверке. После подготовки TLS:
 
 ```bash
 make up                         # базовый стенд, включая event-service и api-orchestrator
@@ -2057,7 +2126,17 @@ make health
 make urls
 ```
 
-Для прямого Compose используйте корневой env-файл явно, чтобы не получить пустые подстановки; Compose-файл и профиль соответствуют Makefile:
+Запросы `event-service` к ClickHouse ограничены по времени и объёму чтения: `EVENTS_CLICKHOUSE_MAX_EXECUTION_TIME_SECONDS`,
+`EVENTS_CLICKHOUSE_MAX_ROWS_TO_READ`, `EVENTS_CLICKHOUSE_MAX_BYTES_TO_READ`. При исчерпании бюджета API отдаёт 503 вместо
+неполной выборки.
+
+Чтобы увидеть именно список сервисов Compose без их публикации и запуска контейнеров:
+
+```bash
+docker compose --env-file .env -f infrastructure/docker-compose.yaml config --services
+```
+
+Для прямого Compose используйте корневой env-файл явно, чтобы не получить пустые подстановки:
 
 ```bash
 docker compose --env-file .env -f infrastructure/docker-compose.yaml ps api-orchestrator event-service
@@ -2069,7 +2148,25 @@ docker compose --env-file .env -f infrastructure/docker-compose.yaml port api-or
 
 ### Smoke
 
-`make orchestration-quick-check` — проверка уже поднятого стенда, а не запуск инфраструктуры. Запускайте только на отдельном Compose-проекте `iot-smoke-*`, с заранее подготовленным устройством и локально заданными тестовыми учётными данными/версиями. Нужны переменные из `.env.example` и дополнительные `ORCH_SMOKE_DEVICE_ID`, `ORCH_SMOKE_TARGET_VERSION`, `ORCH_SMOKE_OTHER_VERSION`; сценарий управляемого отказа также требует `ORCH_SMOKE_FAILURE` (`event-read` или `event-rejected`) и `ORCH_SMOKE_FAILURE_CONFIRM`, совпадающий с уникальным `COMPOSE_PROJECT_NAME`. Smoke проверяет HTTPS-сессию, права и CSRF, чтение, идемпотентность старта, смену payload с тем же ключом, статус операции и затем ожидает `SUCCEEDED`; управляемый `event-read` проверяет частичный ответ и в `finally` снимает `docker pause` с проверенного контейнера, а `event-rejected` временно направляет `event-service` на недоступный путь Schema Registry и ожидает `ROLLED_BACK` после `CANCELLED` и `RESTORE` (сценарий ниже). Это не заменяет ручную сверку `MANUAL_REVIEW` и восстановление после перезапуска. Не выполняйте smoke на общем или рабочем проекте Compose.
+`make orchestration-quick-check` проверяет уже поднятый отдельный Compose-проект `iot-smoke-*`. Make берёт origin, порт и
+тестовые учётные данные Keycloak из разрешённой конфигурации Compose (`ENV_FILE`, по умолчанию `.env`), не выводя их в лог.
+Имя проекта, устройство, версии и параметры управляемого отказа задаются явно, не берутся из env-файла:
+
+```bash
+COMPOSE_PROJECT_NAME=iot-smoke-local \
+ORCH_SMOKE_DEVICE_ID='<device-id>' \
+ORCH_SMOKE_TARGET_VERSION='2.0.0' \
+ORCH_SMOKE_OTHER_VERSION='1.9.0' \
+make orchestration-quick-check ENV_FILE="$HOME/.config/iot-platform/smoke.env"
+```
+
+При прямом запуске `infrastructure/scripts/orchestration-quick-check.sh` дополнительно экспортируйте
+`API_ORCHESTRATOR_ORIGIN`, `API_ORCHESTRATOR_PORT` и обе пары `KEYCLOAK_TEST_*_USERNAME`/`*_PASSWORD`. Smoke проверяет
+HTTPS-сессию, права и CSRF, чтение, идемпотентность старта, смену payload с тем же ключом и статус `SUCCEEDED`.
+Управляемый отказ требует `ORCH_SMOKE_FAILURE` (`event-read` или `event-rejected`) и `ORCH_SMOKE_FAILURE_CONFIRM`,
+совпадающего с `COMPOSE_PROJECT_NAME`. `event-read` проверяет частичный ответ и в `finally` снимает `docker pause` с
+проверенного контейнера. `event-rejected` ожидает `ROLLED_BACK` после `CANCELLED` и `RESTORE`. Это не заменяет ручную
+сверку `MANUAL_REVIEW` и восстановление после перезапуска. Не выполняйте smoke на общем или рабочем проекте.
 
 Для проверки компенсации подготовьте устройство с привязанным роутером без активного агента. При частном центре сертификации укажите `ORCH_SMOKE_CA_FILE`. Экспортируйте переменные smoke и имя одноразового проекта. Следующий сценарий временно меняет адрес Schema Registry только у `event-service`. Ошибка сериализации до отправки в Kafka позволяет отменить ещё не выданную команду.
 
@@ -2077,10 +2174,11 @@ docker compose --env-file .env -f infrastructure/docker-compose.yaml port api-or
 (
   set -eu
   case "${COMPOSE_PROJECT_NAME:-}" in iot-smoke-*) ;; *) exit 1 ;; esac
-  compose() { docker compose --env-file .env -p "$COMPOSE_PROJECT_NAME" -f infrastructure/docker-compose.yaml "$@" up -d --no-build --no-deps --wait event-service; }
+  ENV_FILE=${ENV_FILE:-.env}
+  compose() { docker compose --env-file "$ENV_FILE" -p "$COMPOSE_PROJECT_NAME" -f infrastructure/docker-compose.yaml "$@" up -d --no-build --no-deps --wait event-service; }
   trap 'compose' EXIT
   compose -f infrastructure/docker-compose.event-rejected.yaml
-  ORCH_SMOKE_FAILURE=event-rejected ORCH_SMOKE_FAILURE_CONFIRM="$COMPOSE_PROJECT_NAME" make orchestration-quick-check
+  ORCH_SMOKE_FAILURE=event-rejected ORCH_SMOKE_FAILURE_CONFIRM="$COMPOSE_PROJECT_NAME" make orchestration-quick-check ENV_FILE="$ENV_FILE"
 )
 ```
 

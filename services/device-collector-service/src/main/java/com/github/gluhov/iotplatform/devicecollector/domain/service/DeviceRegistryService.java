@@ -77,7 +77,11 @@ public class DeviceRegistryService implements ProcessDeviceInfoUseCase {
                         Instant.ofEpochMilli(info.getEmittedAtMs()));
                 AgentVersionChangeResult applied = applyAgentVersionChange.apply(command);
                 ProcessingResult result = new ProcessingResult(applied.applied() ? ProcessingOutcome.APPLIED
-                        : ProcessingOutcome.IGNORED, ProcessingResult.UNKNOWN_SHARD, 0L);
+                        : ProcessingOutcome.IGNORED, ProcessingResult.UNKNOWN_SHARD, applied.version());
+                if (applied.applied()) {
+                    // После COMMIT: порог кэша поднимается для APPLIED и повтора, включая повтор после сбоя кэша.
+                    metrics.cacheInvalidated(cache.raiseFloor(command.deviceId(), applied.version()));
+                }
                 metrics.processed(result.outcome());
                 outcome = result.outcome().label();
                 return result;

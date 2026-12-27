@@ -341,10 +341,10 @@ orchestrator-coverage: ## Все тесты api-orchestrator + порог пок
 	@$(GRADLE) $(ORCHESTRATOR_PROJ):check && echo "Отчёт: $(ORCHESTRATOR_DIR)/build/reports/jacoco/test/html/index.html"
 
 orchestration-quick-check: ## Сквозная быстрая проверка оркестрации (scripts/orchestration-quick-check.sh)
-	@$(INFRA_DIR)/scripts/orchestration-quick-check.sh
+	@python3 "$(INFRA_DIR)/scripts/orchestration-quick-check-env.py" "$(ENV_FILE)" "$(COMPOSE_FILE)"
 
 ## ----------------------------------------------------------- avros
-avros-up: ## Собрать и опубликовать avros в Nexus одноразовой задачей compose (make up вызывает сам; нужен nexus-up; Schema Registry поднимется сама)
+avros-up: ## Собрать и опубликовать avros в Nexus одноразовой задачей compose (вручную; make up не публикует; нужен nexus-up)
 	@echo "==> avros: сверка со Schema Registry, сборка и публикация в Nexus"
 	@$(COMPOSE) up -d --build avros-publish
 	@$(COMPOSE) wait avros-publish >/dev/null || { \
@@ -357,7 +357,7 @@ avros-release: registry-up ## Релиз avros с хоста: совместим
 avros-bootstrap: registry-up ## Вернуть в Nexus выпущенные версии avros из git-тегов avros/v* (нужно, если сервис закреплён на старой версии)
 	@$(ROOT_DIR)/avros/scripts/bootstrap.sh
 ## ----------------------------------------------------------------- protos
-protos-up: ## Проверить и опубликовать protos в Nexus одноразовой задачей compose (make up вызывает сам; нужен nexus-up)
+protos-up: ## Проверить и опубликовать protos в Nexus одноразовой задачей compose (вручную; make up не публикует; нужен nexus-up)
 	@echo "==> protos: проверка совместимости, сборка и публикация в Nexus"
 	@$(COMPOSE) up -d --build protos-publish
 	@$(COMPOSE) wait protos-publish >/dev/null || { \

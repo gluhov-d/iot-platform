@@ -36,20 +36,30 @@ public class ClickHouseEventReader {
     private final ObjectMapper mapper;
     private final SecretKeySpec key;
     private final int defaultLimit;
+    private final int maxExecutionTimeSeconds;
+    private final long maxRowsToRead;
+    private final long maxBytesToRead;
 
     public ClickHouseEventReader(JdbcTemplate jdbc, ObjectMapper mapper, @Value("${events.cursor-key}") String secret,
-                                 @Value("${events.default-limit}") int defaultLimit) {
+                                 @Value("${events.default-limit}") int defaultLimit,
+                                 @Value("${events.clickhouse.max-execution-time-seconds}") int maxExecutionTimeSeconds,
+                                 @Value("${events.clickhouse.max-rows-to-read}") long maxRowsToRead,
+                                 @Value("${events.clickhouse.max-bytes-to-read}") long maxBytesToRead) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.key = new SecretKeySpec(Base64.getDecoder().decode(secret), "HmacSHA256");
-        if (key.getEncoded().length < 32 || defaultLimit < 1 || defaultLimit > 100) {
+        if (key.getEncoded().length < 32 || defaultLimit < 1 || defaultLimit > 100
+                || maxExecutionTimeSeconds < 1 || maxRowsToRead < 1 || maxBytesToRead < 1) {
             throw new IllegalArgumentException("Неверные настройки чтения событий");
         }
         this.defaultLimit = defaultLimit;
+        this.maxExecutionTimeSeconds = maxExecutionTimeSeconds;
+        this.maxRowsToRead = maxRowsToRead;
+        this.maxBytesToRead = maxBytesToRead;
     }
 
     public Event get(String eventId) {
-        var events = jdbc.query(SELECT + " WHERE event_id = ? LIMIT 2", this::event, eventId);
+        var events = jdbc.query(SELECT + " WHERE event_id = ? LIMIT 2" + settings(), this::event, eventId);
         if (events.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
         if (events.size() > 1) throw new ResponseStatusException(CONFLICT);
         return events.getFirst();
@@ -75,18 +85,35 @@ public class ClickHouseEventReader {
             args.add(last.id());
         }
         args.add(size + 1);
-        var rows = jdbc.query(sql + " ORDER BY timestamp_ms DESC, event_id DESC LIMIT ?", this::event, args.toArray());
+        var rows = jdbc.query(sql + " ORDER BY timestamp_ms DESC, event_id DESC LIMIT ?" + settings(), this::event, args.toArray());
         if (rows.size() <= size) return new EventPage(rows);
         var last = rows.get(size - 1);
         String data = ENCODE.encodeToString(mapper.writeValueAsBytes(new Position(last.getTimestampMs(), last.getEventId())));
         return new EventPage(rows.subList(0, size)).nextCursor("v1." + data + "." + ENCODE.encodeToString(sign(data, deviceId, start, end)));
     }
 
+    private String settings() {
+        return " SETTINGS max_execution_time = " + maxExecutionTimeSeconds
+                + ", max_rows_to_read = " + maxRowsToRead
+                + ", max_bytes_to_read = " + maxBytesToRead
+                + ", read_overflow_mode = 'throw', timeout_overflow_mode = 'throw'";
+    }
+
     private Event event(ResultSet row, int index) throws SQLException {
         String payload = row.getString("payload");
         return new Event(row.getString("event_id"), row.getString("device_id"), row.getLong("timestamp_ms"), row.getString("event_type"))
                 .sourceSystem(row.getString("source_system"))
-                .payload(payload == null || payload.isBlank() ? null : mapper.readValue(payload, new TypeReference<Map<String, Object>>() {}));
+                .payload(parsePayload(payload));
+    }
+
+    /** Сохранённая Avro-строка не обязана быть JSON-объектом: для API payload=null, сырое значение остаётся в ClickHouse. */
+    private Map<String, Object> parsePayload(String payload) {
+        if (payload == null || payload.isBlank()) return null;
+        try {
+            return mapper.readValue(payload, new TypeReference<Map<String, Object>>() {});
+        } catch (tools.jackson.core.JacksonException error) {
+            return null;
+        }
     }
 
     private record Position(long timestamp, String id) {}

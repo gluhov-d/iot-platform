@@ -413,8 +413,8 @@ components:
         targetVersion:
           type: string
           minLength: 1
-          maxLength: 64
-          pattern: '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'
+          maxLength: 32
+          pattern: '^[0-9A-Za-z.+-]{1,32}$'
           description: Обязательно только для SET; RESTORE всегда восстанавливает исходную версию из журнала владельца.
     AgentVersionChangeAccepted:
       type: object

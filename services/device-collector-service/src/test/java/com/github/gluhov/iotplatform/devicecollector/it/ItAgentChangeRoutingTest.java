@@ -4,14 +4,21 @@ import com.github.gluhov.iotplatform.devicecollector.data.TestData;
 import com.github.gluhov.iotplatform.events.avro.OperationType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.sql.DriverManager;
+import java.time.Duration;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ItAgentChangeRoutingTest extends AbstractItTest {
+    @Autowired
+    private StringRedisTemplate redis;
+
     @BeforeAll
     static void proxyReady() { ensureProxyReady(); }
 
@@ -141,6 +148,44 @@ class ItAgentChangeRoutingTest extends AbstractItTest {
         var sent = send(id, message, null);
         awaitCommitted(sent);
         assertThat(failedEvent(sent)).isPresent();
+    }
+
+    @Test
+    void givenInvalidRouterId_whenSetConsumed_thenRejectedWithoutVersionChange() throws Exception {
+        String id = deviceOnShard(0);
+        String operation = UUID.randomUUID().toString();
+        String step = UUID.randomUUID().toString();
+        seedDevice(id, "1.0", "seed");
+        try (var connection = DriverManager.getConnection(proxyUrl(), PROXY_USER, PROXY_PASSWORD);
+             var statement = connection.createStatement()) {
+            statement.executeUpdate("UPDATE devices SET attributes='{\"routerId\":\"-bad id\"}'::jsonb WHERE device_id='" + id + "'");
+        }
+        awaitCommitted(send(id, agentChange(id, operation, step, "SET", "2.0"), null));
+        assertThat(onShard(shardIndexOf(id), "SELECT desired_agent_version || '|' || version FROM devices WHERE device_id='" + id + "'"))
+                .isEqualTo("1.0|1");
+        assertThat(onShard(shardIndexOf(id), "SELECT result || '|' || reason FROM device_agent_changes WHERE device_id='" + id
+                + "' AND step_id='" + step + "'")).isEqualTo("REJECTED|ROUTER_ID_INVALID");
+    }
+
+    @Test
+    void givenWarmCache_whenSetAndRepeatConsumed_thenFloorRaisedForBoth() throws Exception {
+        String id = deviceOnShard(0);
+        String operation = UUID.randomUUID().toString();
+        String step = UUID.randomUUID().toString();
+        seedDevice(id, "1.0", "seed");
+        String key = "device:cache:v1:" + id;
+        String floorKey = "device:floor:v1:" + id;
+        redis.opsForHash().putAll(key, Map.of("body", "{\"version\":1}", "version", "1"));
+        redis.expire(key, Duration.ofMinutes(10));
+        var message = agentChange(id, operation, step, "SET", "2.0");
+        awaitCommitted(send(id, message, null));
+        assertThat(onShard(shardIndexOf(id), "SELECT version FROM devices WHERE device_id='" + id + "'")).isEqualTo("2");
+        assertThat(redis.opsForValue().get(floorKey)).isEqualTo("2");
+        assertThat(redis.opsForHash().hasKey(key, "body")).isFalse();
+        // повтор после сбоя сброса кэша: порог потерян, повторная доставка поднимает его до версии строки
+        redis.delete(floorKey);
+        awaitCommitted(send(id, message, null));
+        assertThat(redis.opsForValue().get(floorKey)).isEqualTo("2");
     }
 
     private void verifyJournalReaderBoundary() throws Exception {

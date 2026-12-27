@@ -80,6 +80,17 @@ class DeviceControllerRoutingTest {
     }
 
     @Test
+    void givenInvalidTargetVersion_whenPost_thenBadRequestWithoutPublish() throws Exception {
+        for (String version : java.util.List.of("v1_rc", "123456789012345678901234567890123")) {
+            mockMvc.perform(post("/api/v1/devices/dev-1/agent-version-changes").contentType(APPLICATION_JSON)
+                            .content("{\"stepId\":\"step-1\",\"operationId\":\"operation-1\","
+                                    + "\"action\":\"SET\",\"targetVersion\":\"" + version + "\"}"))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(agentVersionChangeUseCase);
+    }
+
+    @Test
     void givenRestoreWithTargetVersion_whenPost_thenBadRequestWithoutPublish() throws Exception {
         mockMvc.perform(post("/api/v1/devices/dev-1/agent-version-changes").contentType(APPLICATION_JSON)
                         .content("{\"stepId\":\"step-1\",\"operationId\":\"operation-1\","

@@ -89,8 +89,10 @@ public class BrowserIdentityClient {
     }
 
     public Mono<Jwt> verify(String access) {
-        return decoder.decode(access).timeout(properties.timeout())
-                .onErrorMap(BadJwtException.class, error -> new ResponseStatusException(HttpStatus.UNAUTHORIZED))
+        // Проверка подписи и загрузка ключей JWKS проходят через bulkhead и breaker Keycloak.
+        return policy.call("keycloak", false, () -> decoder.decode(access)
+                        .onErrorMap(BadJwtException.class, error -> new ResponseStatusException(HttpStatus.UNAUTHORIZED))
+                        .timeout(properties.timeout()))
                 .filter(jwt -> properties.clientId().equals(jwt.getClaimAsString("azp"))
                         && jwt.getAudience() != null && jwt.getAudience().contains(properties.clientId())
                         && Objects.nonNull(jwt.getSubject()) && jwt.hasClaim("sid")

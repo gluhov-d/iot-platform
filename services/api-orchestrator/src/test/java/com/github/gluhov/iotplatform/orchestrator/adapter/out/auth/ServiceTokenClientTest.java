@@ -108,6 +108,27 @@ class ServiceTokenClientTest {
         assertThat(calls).hasValue(2);
     }
 
+    @Test
+    void givenDecoderFailure_whenTokenRequestedTwice_thenKeycloakBreakerOpensWithoutSecondGrant() {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var decoder = mock(ReactiveJwtDecoder.class);
+        when(decoder.decode(org.mockito.ArgumentMatchers.anyString())).thenReturn(Mono.error(new RuntimeException("jwks unavailable")));
+        ExchangeFunction exchange = request -> {
+            calls.incrementAndGet();
+            return Mono.just(ClientResponse.create(org.springframework.http.HttpStatus.OK)
+                    .header("Content-Type", "application/json")
+                    .body("{\"access_token\":\"opaque.jwt.token\",\"token_type\":\"Bearer\",\"expires_in\":300}").build());
+        };
+        var policy = new OutboundPolicy(new ResilienceConfiguration(TIMEOUT, Duration.ofMillis(1), TIMEOUT, TIMEOUT,
+                4, 1, 100, TIMEOUT, 1, Duration.ofMillis(10), 0.5));
+        var client = new ServiceTokenClient(WebClient.builder().exchangeFunction(exchange).build(), "http://auth/token",
+                "orchestrator", java.util.UUID.randomUUID().toString(), SKEW, TIMEOUT, decoder, policy);
+        StepVerifier.create(client.token("device-service")).expectError(RuntimeException.class).verify();
+        StepVerifier.create(client.token("device-service"))
+                .expectError(io.github.resilience4j.circuitbreaker.CallNotPermittedException.class).verify();
+        assertThat(calls).hasValue(1);
+    }
+
     private static Jwt jwt(String token, List<String> audience, String azp, Instant expiry) {
         return Jwt.withTokenValue(token).header("alg", "RS256").claim("aud", audience)
                 .claim("azp", azp).expiresAt(expiry).issuedAt(Instant.now()).build();

@@ -101,4 +101,10 @@ interface ItDeviceWithEventsTest {
     @Test default void givenDownstreamAuthFailure_whenReading_thenNeverReturnPartial() throws Exception {
         assertEquals(503, readWithEvents("denied").statusCode());
     }
+
+    @Test default void givenInvalidDeviceId_whenReading_thenBadRequestBeforeDownstream() throws Exception {
+        var response = readWithEvents("a%20b");
+        assertEquals(400, response.statusCode(), response.body());
+        assertEquals("VALIDATION_FAILED", MAPPER.readTree(response.body()).path("code").asText());
+    }
 }

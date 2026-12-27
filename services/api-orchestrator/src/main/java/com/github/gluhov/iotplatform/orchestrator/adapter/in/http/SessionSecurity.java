@@ -143,6 +143,8 @@ public class SessionSecurity {
                     };
                     return problem(exchange, status, code);
                 })
+                .onErrorResume(jakarta.validation.ConstraintViolationException.class,
+                        error -> problem(exchange, BAD_REQUEST, "VALIDATION_FAILED"))
                 .onErrorResume(Exception.class, error -> problem(exchange, SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE"));
     }
 

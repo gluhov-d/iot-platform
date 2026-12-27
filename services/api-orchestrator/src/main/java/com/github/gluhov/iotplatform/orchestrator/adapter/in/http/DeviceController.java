@@ -24,6 +24,7 @@ import java.util.concurrent.TimeoutException;
 
 @RestController
 class DeviceController implements DevicesApi {
+    private static final java.util.regex.Pattern DEVICE_ID = java.util.regex.Pattern.compile("^[^/\\s]+$");
     private final ReadDeviceWithEvents read;
 
     DeviceController(RegistryClients clients) {
@@ -44,8 +45,26 @@ class DeviceController implements DevicesApi {
     private static boolean unavailable(Throwable error) {
         return error instanceof WebClientRequestException || error instanceof TimeoutException
                 || error instanceof BulkheadFullException || error instanceof CallNotPermittedException
+                || error instanceof com.github.gluhov.iotplatform.orchestrator.config.OutboundPolicy.NotSentException
                 || error instanceof WebClientResponseException response && (response.getStatusCode().is5xxServerError()
                         || response.getStatusCode().value() == 429);
+    }
+
+    private static String checkDeviceId(String raw) {
+        String deviceId = decodePath(raw);
+        if (deviceId == null || deviceId.isEmpty() || deviceId.length() > 128 || !DEVICE_ID.matcher(deviceId).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        }
+        return deviceId;
+    }
+
+    static String decodePath(String value) {
+        if (value == null) return null;
+        try {
+            return org.springframework.web.util.UriUtils.decode(value, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException invalid) {
+            return value;
+        }
     }
 
     private static Device device(Card card) {
@@ -54,12 +73,14 @@ class DeviceController implements DevicesApi {
     }
 
     @Override public Mono<ResponseEntity<Device>> getDevice(String id, ServerWebExchange exchange) {
-        return read.device(id).map(card -> ResponseEntity.ok(device(card)));
+        String deviceId = checkDeviceId(id);
+        return read.device(deviceId).map(card -> ResponseEntity.ok(device(card)));
     }
 
     @Override public Mono<ResponseEntity<DeviceWithEvents>> getDeviceWithEvents(String id, OffsetDateTime from,
             OffsetDateTime to, Integer limit, String cursor, ServerWebExchange exchange) {
-        return read.execute(new Query(id, from, to, limit, cursor))
+        String deviceId = checkDeviceId(id);
+        return read.execute(new Query(deviceId, from, to, limit, cursor))
                 .onErrorMap(InvalidQuery.class, error -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "EVENT_QUERY_INVALID"))
                 .map(result -> {
                     var page = result.history();

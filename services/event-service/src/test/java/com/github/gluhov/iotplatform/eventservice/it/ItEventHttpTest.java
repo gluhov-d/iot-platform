@@ -66,6 +66,9 @@ class ItEventHttpTest {
         properties.add("spring.datasource.driver-class-name", () -> "com.clickhouse.jdbc.ClickHouseDriver");
         properties.add("events.cursor-key", () -> CURSOR_KEY);
         properties.add("events.default-limit", () -> 1);
+        properties.add("events.clickhouse.max-execution-time-seconds", () -> 3);
+        properties.add("events.clickhouse.max-rows-to-read", () -> 1_000_000);
+        properties.add("events.clickhouse.max-bytes-to-read", () -> 67108864);
         properties.add("events.topic", () -> "events");
         properties.add("events.publish-timeout", () -> "2s");
         properties.add("SCHEMA_REGISTRY_URL", () -> "http://127.0.0.1:1");
@@ -94,6 +97,13 @@ class ItEventHttpTest {
                     ('d1','b','2026-12-10',%d,'C',now64()),('d1','end','2026-12-12',%d,'D',now64()),
                     ('d2','a','2026-12-10',%d,'B',now64())
                     """.formatted(start, start + 1, start + 1, end, start + 1));
+            sql.execute("""
+                    INSERT INTO iot_platform.device_events
+                      (device_id,event_id,event_date,timestamp_ms,event_type,ingested_at,payload) VALUES
+                    ('d3','bad-json','2026-12-10',%d,'B',now64(),'offline'),
+                    ('d3','bad-array','2026-12-10',%d,'B',now64(),'[1,2]'),
+                    ('d3','good-json','2026-12-10',%d,'B',now64(),'{"k":1}')
+                    """.formatted(start + 10, start + 11, start + 12));
         }
     }
 
@@ -113,6 +123,30 @@ class ItEventHttpTest {
         assertEquals("start", last.at("/items/0/eventId").asText());
         assertEquals(400, get(PATH.replace("/d1/", "/d2/") + "&limit=2&cursor=" + cursor, token).statusCode());
         assertEquals(400, get(PATH + "&limit=2&cursor=" + cursor + "x", token).statusCode());
+    }
+
+    @Test void givenStringOrInvalidPayload_whenReading_thenPayloadIsNullAndPageSurvives() throws Exception {
+        String token = token("access-event-service");
+        var byId = get("/api/v1/events/bad-json", token);
+        assertEquals(200, byId.statusCode());
+        var event = JSON.readTree(byId.body());
+        assertTrue(event.path("payload").isNull(), byId.body());
+        var page = get("/api/v1/devices/d3/events?from=2026-12-10T00:00:00Z&to=2026-12-12T00:00:00Z&limit=100", token);
+        assertEquals(200, page.statusCode());
+        var items = JSON.readTree(page.body()).path("items");
+        assertEquals(3, items.size(), page.body());
+        for (var item : items) {
+            if ("good-json".equals(item.path("eventId").asText())) {
+                assertEquals(1, item.at("/payload/k").asInt(), item.toString());
+            } else {
+                assertTrue(item.path("payload").isNull(), item.toString());
+            }
+        }
+    }
+
+    @Test void givenInvalidDeviceId_whenListing_thenBadRequest() throws Exception {
+        String token = token("access-event-service");
+        assertEquals(400, get("/api/v1/devices/a%20b/events?from=2026-12-10T00:00:00Z&to=2026-12-12T00:00:00Z", token).statusCode());
     }
 
     @Test void givenHistory_whenLookingUpById_thenDistinguishAbsentAndAmbiguous() throws Exception {

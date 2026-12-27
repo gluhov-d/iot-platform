@@ -25,6 +25,8 @@ import java.util.concurrent.TimeoutException;
 @RestController
 @ConditionalOnProperty(name = "saga.enabled", havingValue = "true")
 public class AgentUpdatesController implements AgentUpdatesApi {
+    private static final java.util.regex.Pattern DEVICE_ID = java.util.regex.Pattern.compile("^[^/\\s]+$");
+    private static final java.util.regex.Pattern TARGET_VERSION = java.util.regex.Pattern.compile("^[0-9A-Za-z.+-]{1,32}$");
     private final AxonOperationStore store;
     private final Duration deadline;
 
@@ -43,15 +45,25 @@ public class AgentUpdatesController implements AgentUpdatesApi {
             String traceparent, ServerWebExchange exchange) {
         var session = exchange.<com.github.gluhov.iotplatform.orchestrator.domain.model.BrowserSession>
                 getRequiredAttribute(SessionController.SESSION);
-        return agentUpdateRequest.flatMap(request -> Mono.fromCallable(() -> {
+        String checkedDeviceId = DeviceController.decodePath(deviceId);
+        if (checkedDeviceId == null || checkedDeviceId.isEmpty() || checkedDeviceId.length() > 128
+                || !DEVICE_ID.matcher(checkedDeviceId).matches()) {
+            return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED"));
+        }
+        return agentUpdateRequest.flatMap(request -> {
+            if (request.getTargetVersion() == null || !TARGET_VERSION.matcher(request.getTargetVersion()).matches()) {
+                return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED"));
+            }
+            return Mono.fromCallable(() -> {
             String activeTraceparent = activeTraceparent(exchange);
-            UUID id = store.accept(issuer, session.subject(), idempotencyKey, deviceId,
+            UUID id = store.accept(issuer, session.subject(), idempotencyKey, checkedDeviceId,
                     request.getTargetVersion(), activeTraceparent, Instant.now().plus(deadline));
             return ResponseEntity.accepted().location(exchange.getRequest().getURI().resolve(
                             "/api/v1/agent-updates/" + id))
-                    .body(new AgentUpdateAccepted(id, deviceId, AgentUpdateAccepted.StatusEnum.ACCEPTED,
+                    .body(new AgentUpdateAccepted(id, checkedDeviceId, AgentUpdateAccepted.StatusEnum.ACCEPTED,
                             java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC)));
-        }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic())).onErrorMap(error -> {
+            }).subscribeOn(reactor.core.scheduler.Schedulers.boundedElastic());
+        }).onErrorMap(error -> {
             if (error instanceof AxonOperationStore.Conflict conflict) return new ResponseStatusException(HttpStatus.CONFLICT, conflict.getMessage());
             if (error instanceof TimeoutException || error instanceof IllegalStateException) return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
             return error;

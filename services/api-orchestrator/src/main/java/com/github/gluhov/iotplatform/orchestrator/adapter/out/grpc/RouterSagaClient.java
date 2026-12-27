@@ -61,43 +61,51 @@ public final class RouterSagaClient {
 
     public Mono<Result> create(UUID operationId, String routerId, String version, String traceparent, boolean lookup) {
         String requestId = operationId + ":router-create";
-        return policy.call("router-manager", lookup, () -> tokens.token("router-manager").flatMap(token -> {
-            var callStub = callStub(token, traceparent);
-            if (lookup) {
-                var request = FindCommandByRequestIdRequest.newBuilder().setRouterId(routerId)
-                        .setRequestId(requestId).build();
-                return invoke(callStub.findCommandByRequestId(request))
-                        .map(response -> response.hasCommand()
-                                && matches(response.getCommand(), routerId, version)
-                                ? new Result(AgentUpdateSaga.Outcome.CONFIRMED, response.getCommand().getCommandId())
-                                : new Result(AgentUpdateSaga.Outcome.CONFLICT, null));
-            }
-            var request = CreateCommandRequest.newBuilder().setRouterId(routerId)
-                    .setType(com.github.gluhov.iotplatform.router.v1.CommandType.COMMAND_TYPE_UPDATE_AGENT)
-                    .putParams("version", version).setRequestId(requestId).build();
-            return invoke(callStub.createCommand(request))
-                    .map(response -> response.hasCommand()
-                            && matches(response.getCommand(), routerId, version)
-                            ? new Result(AgentUpdateSaga.Outcome.CONFIRMED, response.getCommand().getCommandId())
-                            : new Result(AgentUpdateSaga.Outcome.UNKNOWN, null));
-        })).onErrorResume(error -> Mono.just(failure(error, null, !lookup)));
+        return token()
+                .flatMap(token -> policy.call("router-manager", lookup, () -> {
+                    var callStub = callStub(token, traceparent);
+                    if (lookup) {
+                        var request = FindCommandByRequestIdRequest.newBuilder().setRouterId(routerId)
+                                .setRequestId(requestId).build();
+                        return invoke(callStub.findCommandByRequestId(request))
+                                .map(response -> response.hasCommand()
+                                        && matches(response.getCommand(), routerId, version)
+                                        ? new Result(AgentUpdateSaga.Outcome.CONFIRMED, response.getCommand().getCommandId())
+                                        : new Result(AgentUpdateSaga.Outcome.CONFLICT, null));
+                    }
+                    var request = CreateCommandRequest.newBuilder().setRouterId(routerId)
+                            .setType(com.github.gluhov.iotplatform.router.v1.CommandType.COMMAND_TYPE_UPDATE_AGENT)
+                            .putParams("version", version).setRequestId(requestId).build();
+                    return invoke(callStub.createCommand(request))
+                            .map(response -> response.hasCommand()
+                                    && matches(response.getCommand(), routerId, version)
+                                    ? new Result(AgentUpdateSaga.Outcome.CONFIRMED, response.getCommand().getCommandId())
+                                    : new Result(AgentUpdateSaga.Outcome.UNKNOWN, null));
+                })).onErrorResume(error -> Mono.just(failure(error, null, !lookup)));
     }
 
     public Mono<Result> cancel(String commandId, String traceparent, boolean lookup) {
-        return policy.call("router-manager", lookup, () -> tokens.token("router-manager").flatMap(token -> {
-            var callStub = callStub(token, traceparent);
-            if (lookup) {
-                return invoke(callStub.getCommand(GetCommandRequest.newBuilder().setCommandId(commandId).build()))
-                        .map(response -> response.hasCommand()
-                                && response.getCommand().getCommandId().equals(commandId)
-                                ? cancelLookup(response.getCommand().getStatus(), commandId)
-                                : new Result(AgentUpdateSaga.Outcome.UNKNOWN, commandId));
-            }
-            var request = CancelCommandRequest.newBuilder().setCommandId(commandId).build();
-            return invoke(callStub.cancelCommand(request))
-                    .map(response -> new Result(response.getStatus() == CommandStatus.COMMAND_STATUS_CANCELLED
-                            ? AgentUpdateSaga.Outcome.CONFIRMED : AgentUpdateSaga.Outcome.UNKNOWN, commandId));
-        })).onErrorResume(error -> Mono.just(failure(error, commandId, false)));
+        return token()
+                .flatMap(token -> policy.call("router-manager", lookup, () -> {
+                    var callStub = callStub(token, traceparent);
+                    if (lookup) {
+                        return invoke(callStub.getCommand(GetCommandRequest.newBuilder().setCommandId(commandId).build()))
+                                .map(response -> response.hasCommand()
+                                        && response.getCommand().getCommandId().equals(commandId)
+                                        ? cancelLookup(response.getCommand().getStatus(), commandId)
+                                        : new Result(AgentUpdateSaga.Outcome.UNKNOWN, commandId));
+                    }
+                    var request = CancelCommandRequest.newBuilder().setCommandId(commandId).build();
+                    return invoke(callStub.cancelCommand(request))
+                            .map(response -> new Result(response.getStatus() == CommandStatus.COMMAND_STATUS_CANCELLED
+                                    ? AgentUpdateSaga.Outcome.CONFIRMED : AgentUpdateSaga.Outcome.UNKNOWN, commandId));
+                })).onErrorResume(error -> Mono.just(failure(error, commandId, false)));
+    }
+
+    private Mono<String> token() {
+        // Токен получается до повтора и breaker целевого сервиса: ошибка Keycloak не является сбоем router-manager.
+        return tokens.token("router-manager")
+                .onErrorMap(error -> new OutboundPolicy.NotSentException("Не получен служебный токен router-manager", error));
     }
 
     private static boolean matches(com.github.gluhov.iotplatform.router.v1.Command command,
@@ -137,10 +145,16 @@ public final class RouterSagaClient {
                 || cause instanceof java.util.concurrent.CompletionException) && cause.getCause() != null) {
             cause = cause.getCause();
         }
+        if (OutboundPolicy.notSent(cause)) {
+            // До отправки: для создания команды доказанный отказ, для чтения/отмены исход ещё не наблюдался.
+            return new Result(create ? AgentUpdateSaga.Outcome.REJECTED : AgentUpdateSaga.Outcome.UNKNOWN, commandId);
+        }
         if (cause instanceof io.grpc.StatusException || cause instanceof io.grpc.StatusRuntimeException) {
             Status status = Status.fromThrowable(cause);
             if (status.getCode() == Status.Code.ABORTED || status.getCode() == Status.Code.FAILED_PRECONDITION)
                 return new Result(AgentUpdateSaga.Outcome.CONFLICT, commandId);
+            if (create && status.getCode() == Status.Code.INVALID_ARGUMENT)
+                return new Result(AgentUpdateSaga.Outcome.REJECTED, commandId);
             com.google.rpc.Status rpcStatus = StatusProto.fromThrowable(cause);
             com.google.rpc.ErrorInfo info = rpcStatus == null ? null : rpcStatus.getDetailsList().stream()
                     .filter(detail -> detail.is(com.google.rpc.ErrorInfo.class))

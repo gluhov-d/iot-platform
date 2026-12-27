@@ -105,6 +105,40 @@ class RouterSagaClientTest {
         assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN);
     }
 
+    @Test
+    void create_whenInvalidArgument_returnsRejected() {
+        var stub = stub();
+        var future = SettableFuture.<CreateCommandResponse>create();
+        future.setException(Status.INVALID_ARGUMENT.asRuntimeException());
+        when(stub.createCommand(any())).thenReturn(future);
+        var result = client(stub).create(UUID.randomUUID(), "router-1", "2.0", TRACE, false).block();
+        assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.REJECTED);
+    }
+
+    @Test
+    void create_whenKeycloakUnavailable_thenSingleTokenPostAndNoGrpcCall() {
+        var tokenCalls = new java.util.concurrent.atomic.AtomicInteger();
+        org.springframework.web.reactive.function.client.ExchangeFunction auth = request -> {
+            tokenCalls.incrementAndGet();
+            return Mono.just(org.springframework.web.reactive.function.client.ClientResponse
+                    .create(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE).header("Content-Type", "application/json")
+                    .body("{}").build());
+        };
+        var settings = new ResilienceConfiguration(Duration.ofSeconds(5), Duration.ofMillis(10),
+                Duration.ofSeconds(5), Duration.ofSeconds(2), 10, 10, 50f,
+                Duration.ofSeconds(1), 2, Duration.ofMillis(10), 0.2d);
+        var policy = new OutboundPolicy(settings);
+        var tokens = new ServiceTokenClient(org.springframework.web.reactive.function.client.WebClient.builder()
+                .exchangeFunction(auth).build(), "http://auth/token", "orchestrator", "secret", Duration.ofSeconds(5),
+                Duration.ofSeconds(2), mock(org.springframework.security.oauth2.jwt.ReactiveJwtDecoder.class), policy);
+        var stub = stub();
+        var client = new RouterSagaClient(stub, tokens, policy, Duration.ofSeconds(1));
+        var result = client.create(UUID.randomUUID(), "router-1", "2.0", TRACE, false).block();
+        assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.REJECTED);
+        assertThat(tokenCalls).hasValue(1);
+        verify(stub, never()).createCommand(any());
+    }
+
     private static Command command(String id) {
         return Command.newBuilder().setCommandId(id).setRouterId("router-1")
                 .setType(com.github.gluhov.iotplatform.router.v1.CommandType.COMMAND_TYPE_UPDATE_AGENT)

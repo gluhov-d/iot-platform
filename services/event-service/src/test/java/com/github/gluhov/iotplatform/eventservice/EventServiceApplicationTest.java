@@ -22,6 +22,9 @@ class EventServiceApplicationTest {
     static void cursorKey(org.springframework.test.context.DynamicPropertyRegistry properties) {
         String key = java.util.Base64.getEncoder().encodeToString(new java.security.SecureRandom().generateSeed(32));
         properties.add("events.cursor-key", () -> key);
+        properties.add("events.clickhouse.max-execution-time-seconds", () -> 3);
+        properties.add("events.clickhouse.max-rows-to-read", () -> 1_000_000);
+        properties.add("events.clickhouse.max-bytes-to-read", () -> 67_108_864);
     }
 
     @Test

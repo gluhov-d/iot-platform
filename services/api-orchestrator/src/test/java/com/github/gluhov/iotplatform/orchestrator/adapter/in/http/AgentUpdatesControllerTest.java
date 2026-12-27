@@ -84,6 +84,31 @@ class AgentUpdatesControllerTest {
                         .isEqualTo(HttpStatus.NOT_FOUND)).verify();
     }
 
+    @Test
+    void givenInvalidTargetVersionOrDeviceId_whenStart_thenBadRequestBeforeAxonAccept() {
+        var store = mock(AxonOperationStore.class);
+        var controller = new AgentUpdatesController(store, Duration.ofHours(1), "issuer");
+        for (String version : new String[]{"v1_rc", "123456789012345678901234567890123", "", null}) {
+            StepVerifier.create(controller.startAgentUpdate("device-1", java.net.URI.create("https://localhost"), OWNER.csrf(),
+                            "key-1", Mono.just(new AgentUpdateRequest().targetVersion(version)), null, exchange(OWNER)))
+                    .expectErrorSatisfies(error -> {
+                        var status = (ResponseStatusException) error;
+                        assertThat(status.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                        assertThat(status.getReason()).isEqualTo("VALIDATION_FAILED");
+                    }).verify();
+        }
+        for (String device : new String[]{"a b", "a/b", " "}) {
+            StepVerifier.create(controller.startAgentUpdate(device, java.net.URI.create("https://localhost"), OWNER.csrf(),
+                            "key-1", Mono.just(new AgentUpdateRequest().targetVersion("2.0")), null, exchange(OWNER)))
+                    .expectErrorSatisfies(error -> {
+                        var status = (ResponseStatusException) error;
+                        assertThat(status.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                        assertThat(status.getReason()).isEqualTo("VALIDATION_FAILED");
+                    }).verify();
+        }
+        org.mockito.Mockito.verifyNoInteractions(store);
+    }
+
     private static MockServerWebExchange exchange(BrowserSession session) {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/agent-updates").build());
         exchange.getAttributes().put(SessionController.SESSION, session);

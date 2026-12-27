@@ -120,7 +120,7 @@
    в `device_outbox` (`ItEventsCollectorTest.givenNewDevice_whenPublish_thenDeviceInfoSentAndSecondEventSkipped`).
 - [ ] Трассировка пути пропуска публикации - в трейсе своего события (`outbox publish` -> `redis devices:published check`
    -> `redis outbox:lease extend` -> `append SENT version`, без `devices send`) - `docs/screenshots/tempo-trace-skip.png`.
-- [ ] Дашборд Grafana "IoT Platform - events-collector-service" - `docs/screenshots/grafana-dashboard.png`.
+- [ ] Дашборд Grafana "IoT Platform - events-collector-service" - `docs/screenshots/grafana-events-collector.png`.
 
 ## Тесты
 
@@ -345,7 +345,7 @@ device-collector-service, проект avros и изменения в приём
 - [ ] Ссылка на репозиторий.
 - [ ] Диаграммы и этот Definition of Done.
 - [ ] Снимки экрана Grafana в `docs/screenshots/`: панели с метриками (оба сервиса, Proxy, шарды, Kafka) —
-  `grafana-dashboard.png` (events-collector-service), `grafana-device-collector.png`, `grafana-proxy-shards.png`,
+  `grafana-events-collector.png` (events-collector-service), `grafana-device-collector.png`, `grafana-proxy-shards.png`,
   `grafana-kafka.png` — и одна сквозная трасса `tempo-trace-events-to-postgres.png` (события -> PostgreSQL через оба
   сервиса).
 - [ ] README: порядок запуска (раздел 10) и способ проверить, на какой шард попал `deviceId` (раздел 21).
@@ -472,3 +472,6 @@ MinIO, оба сборщика), логи процессора в Loki, соде
   интеграционные проверки проходят; чистый Compose запускается без ручной настройки и без секретов в Git.
 - [ ] README описывает запуск и воспроизведение отказа саги. Приложены панели RED/USE всех приложений, сквозная трасса
   компенсации и обезличенная запись сессии без токенов.
+- [ ] Свежие снимки RED/USE обновлённых дашбордов: `docs/screenshots/grafana-device-service.png`,
+  `grafana-device-collector.png`, `grafana-device-collector-operations.png`, `grafana-events-collector.png`,
+  `grafana-events-collector-failed-events.png`, `grafana-failed-events-processor.png`, `grafana-router-manager.png`.

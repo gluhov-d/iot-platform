@@ -46,7 +46,7 @@ public final class HttpSagaClient {
 
     public Mono<Result> change(UUID operationId, String deviceId, String stepId, String targetVersion,
                                String traceparent, boolean lookup) {
-        return outboundPolicy.call("device-service", lookup, () -> withToken("device-service", token ->
+        return token("device-service").flatMap(token -> outboundPolicy.call("device-service", lookup, () ->
                 Mono.fromCallable(() -> {
                     DevicesApi api = devices(token, traceparent);
                     if (lookup) {
@@ -75,14 +75,18 @@ public final class HttpSagaClient {
                         api.requestAgentVersionChange(deviceId, request);
                         return result(AgentUpdateSaga.Outcome.UNKNOWN, null, null);
                     } catch (WebClientResponseException error) {
+                        // 5xx должен пройти через circuit breaker; исход классифицируется снаружи policy.call.
+                        if (error.getStatusCode().is5xxServerError()) throw error;
                         return fromHttp(error, null, null, false);
                     }
-                }).subscribeOn(Schedulers.boundedElastic())));
+                }).subscribeOn(Schedulers.boundedElastic())))
+                .onErrorResume(WebClientResponseException.class, error ->
+                        lookup ? Mono.error(error) : Mono.just(fromHttp(error, null, null, false)));
     }
 
     public Mono<Result> event(UUID operationId, String deviceId, String version, String commandId,
                               long timestampMs, String traceparent, boolean lookup) {
-        return outboundPolicy.call("event-service", lookup, () -> withToken("event-service", token ->
+        return token("event-service").flatMap(token -> outboundPolicy.call("event-service", lookup, () ->
                 Mono.fromCallable(() -> {
                     EventsApi api = events(token, traceparent);
                     if (lookup) {
@@ -112,9 +116,12 @@ public final class HttpSagaClient {
                                 ? result(AgentUpdateSaga.Outcome.CONFIRMED, null, null)
                                 : result(AgentUpdateSaga.Outcome.UNKNOWN, null, null);
                     } catch (WebClientResponseException error) {
+                        if (error.getStatusCode().is5xxServerError()) throw error;
                         return fromHttp(error, null, null, false);
                     }
-                }).subscribeOn(Schedulers.boundedElastic())));
+                }).subscribeOn(Schedulers.boundedElastic())))
+                .onErrorResume(WebClientResponseException.class, error ->
+                        lookup ? Mono.error(error) : Mono.just(fromHttp(error, null, null, false)));
     }
 
     private static boolean samePayload(Map<String, Object> payload, UUID operationId, String commandId, String version) {
@@ -142,8 +149,10 @@ public final class HttpSagaClient {
         return new Result(outcome, routerId, oldVersion);
     }
 
-    private <T> Mono<T> withToken(String target, java.util.function.Function<String, Mono<T>> request) {
-        return serviceTokens.token(target).onErrorMap(error -> new RegistryClients.AuthorizationFailure(target, error)).flatMap(request);
+    private Mono<String> token(String target) {
+        // Токен получается до повтора и breaker целевого сервиса: ошибка Keycloak не является сбоем цели.
+        return serviceTokens.token(target)
+                .onErrorMap(error -> new OutboundPolicy.NotSentException("Не получен служебный токен " + target, error));
     }
 
     private DevicesApi devices(String token, String traceparent) {

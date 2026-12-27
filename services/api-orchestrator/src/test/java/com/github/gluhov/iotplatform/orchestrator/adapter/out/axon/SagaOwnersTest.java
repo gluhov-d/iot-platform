@@ -69,6 +69,27 @@ class SagaOwnersTest {
         verify(http).change(ID, "d-1", ID + ":agent-set", "2.0", TRACE, false);
     }
 
+    @Test
+    void refusalBeforeSendIsRejectedForSetCreateEventAndUnknownForRestore() {
+        var http = mock(HttpSagaClient.class);
+        var router = mock(RouterSagaClient.class);
+        var breakerOpen = io.github.resilience4j.circuitbreaker.CallNotPermittedException
+                .createCallNotPermittedException(io.github.resilience4j.circuitbreaker.CircuitBreaker.ofDefaults("test"));
+        var bulkheadFull = io.github.resilience4j.bulkhead.BulkheadFullException
+                .createBulkheadFullException(io.github.resilience4j.bulkhead.Bulkhead.ofDefaults("test"));
+        var noToken = new com.github.gluhov.iotplatform.orchestrator.config.OutboundPolicy.NotSentException(
+                "no token", new RuntimeException("keycloak"));
+        when(http.change(any(), anyString(), anyString(), any(), any(), anyBoolean())).thenReturn(Mono.error(breakerOpen));
+        when(http.event(any(), anyString(), anyString(), anyString(), anyLong(), any(), anyBoolean()))
+                .thenReturn(Mono.error(bulkheadFull));
+        when(router.create(any(), anyString(), anyString(), any(), anyBoolean())).thenReturn(Mono.error(noToken));
+        var owners = new SagaOwners(http, router);
+        assertThat(owners.invoke(state(Step.SET), false).outcome()).isEqualTo(Outcome.REJECTED);
+        assertThat(owners.invoke(state(Step.CREATE), false).outcome()).isEqualTo(Outcome.REJECTED);
+        assertThat(owners.invoke(state(Step.EVENT), false).outcome()).isEqualTo(Outcome.REJECTED);
+        assertThat(owners.invoke(state(Step.RESTORE), false).outcome()).isEqualTo(Outcome.UNKNOWN);
+    }
+
     private static AxonOperationStore.State state(Step step) {
         var accepted = new AxonOperationStore.Accepted(ID, "issuer", "subject", "key", "hash", "d-1", "2.0", TRACE,
                 Instant.parse("2027-01-01T00:00:00Z"));

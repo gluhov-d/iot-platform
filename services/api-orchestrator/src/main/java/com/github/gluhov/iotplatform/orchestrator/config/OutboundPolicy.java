@@ -2,6 +2,8 @@ package com.github.gluhov.iotplatform.orchestrator.config;
 
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadConfig;
+import io.github.resilience4j.bulkhead.BulkheadFullException;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.reactor.bulkhead.operator.BulkheadOperator;
@@ -22,6 +24,18 @@ import java.util.function.Supplier;
 
 @Component
 public final class OutboundPolicy {
+    /** Отказ до отправки: вызов не был сделан (breaker, bulkhead или не получен служебный токен). */
+    public static final class NotSentException extends RuntimeException {
+        public NotSentException(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /** Доказанный отказ до отправки, отличный от неизвестного исхода после отправки. */
+    public static boolean notSent(Throwable error) {
+        Throwable cause = reactor.core.Exceptions.unwrap(error);
+        return cause instanceof CallNotPermittedException || cause instanceof BulkheadFullException
+                || cause instanceof NotSentException;
+    }
+
     private record Policy(Bulkhead bulkhead, CircuitBreaker breaker) {}
     private static final Object DEADLINE = new Object();
     private final Map<String, Policy> policies = new HashMap<>();
@@ -59,7 +73,9 @@ public final class OutboundPolicy {
         Policy policy = policies.get(dependency);
         if (policy == null) return Mono.error(new IllegalArgumentException("Неизвестная зависимость"));
         return Mono.deferContextual(context -> {
-            long deadline = context.getOrDefault(DEADLINE, deadline(settings.backgroundBudget()));
+            Long parent = context.hasKey(DEADLINE) ? context.get(DEADLINE) : null;
+            // Дочерний вызов заканчивается раньше внешнего дедлайна: остаётся запас на сборку частичного ответа.
+            long deadline = parent != null ? parent - settings.reserve().toNanos() : deadline(settings.backgroundBudget());
             Mono<T> attempt = Mono.defer(() -> bounded(Mono.defer(work).timeout(settings.attemptTimeout()), deadline));
             if (read && settings.maxAttempts() > 1) {
                 attempt = attempt.retryWhen(Retry.backoff(settings.maxAttempts() - 1L, settings.retryBase())

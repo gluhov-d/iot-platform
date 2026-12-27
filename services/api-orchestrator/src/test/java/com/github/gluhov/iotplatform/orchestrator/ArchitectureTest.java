@@ -16,6 +16,7 @@ class ArchitectureTest {
             .that().resideInAPackage(ROOT + ".domain..")
             .should().dependOnClassesThat().resideInAnyPackage(
                     "org.springframework..", "org.axonframework..", "com.github.gluhov.iotplatform.eventservice..",
-                    "com.github.gluhov.iotplatform.deviceservice..", ROOT + ".adapter..", ROOT + ".api..", ROOT + ".config..")
+                    "com.github.gluhov.iotplatform.deviceservice..", "com.github.gluhov.iotplatform.router..",
+                    "io.axoniq.axonserver..", ROOT + ".adapter..", ROOT + ".api..", ROOT + ".config..")
             .because("домен не зависит от инфраструктуры и транспортных контрактов");
 }

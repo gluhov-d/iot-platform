@@ -15,6 +15,7 @@ import java.util.Optional;
 /** Все запросы идут через Proxy с ключом шардирования device_id. */
 @Repository
 public class JdbcAgentVersionChangeRepository implements AgentVersionChangeRepository {
+    private static final java.util.regex.Pattern ROUTER_ID = java.util.regex.Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
     private final JdbcClient jdbc;
 
     public JdbcAgentVersionChangeRepository(JdbcClient jdbc) { this.jdbc = jdbc; }
@@ -35,25 +36,25 @@ public class JdbcAgentVersionChangeRepository implements AgentVersionChangeRepos
     public AgentVersionChangeResult apply(AgentVersionChange change) {
         DeviceRow device = jdbc.sql("""
                 SELECT desired_agent_version, last_agent_operation_id, deleted_at, managed_at,
-                       attributes ->> 'routerId' AS router_id
+                       attributes ->> 'routerId' AS router_id, version
                 FROM devices WHERE device_id = :deviceId FOR UPDATE
                 """)
                 .param("deviceId", change.deviceId(), Types.VARCHAR)
                 .query((rs, row) -> new DeviceRow(rs.getString("desired_agent_version"),
                         rs.getString("last_agent_operation_id"), rs.getObject("deleted_at") != null,
-                        rs.getObject("managed_at") == null ? null : rs.getString("router_id"))).optional().orElse(null);
+                        rs.getObject("managed_at") == null ? null : rs.getString("router_id"),
+                        rs.getLong("version"))).optional().orElse(null);
         Optional<AgentVersionChangeResult> prior = findChange(change.deviceId(), change.stepId());
         if (prior.isPresent()) {
             AgentVersionChangeResult result = prior.get();
             if (!result.operationId().equals(change.operationId())) {
                 throw new IllegalStateException("stepId already belongs to another operation");
             }
-            return result;
+            return result.withVersion(device == null ? 0L : device.version);
         }
 
         String rejection = device == null ? "DEVICE_NOT_FOUND"
-                : device.deleted ? "DEVICE_DELETED"
-                : blank(device.routerId) ? "ROUTER_ID_MISSING" : null;
+                : device.deleted ? "DEVICE_DELETED" : null;
         String oldVersion = device == null ? null : device.desiredVersion;
         String newVersion = change.action() == AgentVersionChange.Action.SET ? change.targetVersion() : null;
         String routerId = device == null ? null : device.routerId;
@@ -78,6 +79,10 @@ public class JdbcAgentVersionChangeRepository implements AgentVersionChangeRepos
                 routerId = set.routerId();
             }
         }
+        if (rejection == null) {
+            if (blank(routerId)) rejection = "ROUTER_ID_MISSING";
+            else if (!ROUTER_ID.matcher(routerId).matches()) rejection = "ROUTER_ID_INVALID";
+        }
         String result = rejection == null ? "APPLIED" : "REJECTED";
         if (rejection == null) {
             jdbc.sql("""
@@ -100,9 +105,10 @@ public class JdbcAgentVersionChangeRepository implements AgentVersionChangeRepos
                 .param("result", result, Types.VARCHAR).param("reason", rejection, Types.VARCHAR)
                 .param("createdAt", OffsetDateTime.ofInstant(change.acceptedAt(), ZoneOffset.UTC), Types.TIMESTAMP_WITH_TIMEZONE)
                 .update();
-        return findChange(change.deviceId(), change.stepId()).orElseThrow();
+        long rowVersion = device == null ? 0L : "APPLIED".equals(result) ? device.version + 1 : device.version;
+        return findChange(change.deviceId(), change.stepId()).orElseThrow().withVersion(rowVersion);
     }
 
     private static boolean blank(String value) { return value == null || value.isBlank(); }
-    private record DeviceRow(String desiredVersion, String lastOperationId, boolean deleted, String routerId) {}
+    private record DeviceRow(String desiredVersion, String lastOperationId, boolean deleted, String routerId, long version) {}
 }

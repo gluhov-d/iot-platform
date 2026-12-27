@@ -199,33 +199,45 @@ func TestCancelCommandRaceWithWatchHasExactlyOneWinner(t *testing.T) {
 			err      error
 		}{response, err}
 	}()
-	watchDone := make(chan string, 1)
+	type watchResult struct {
+		commandID string
+		err       error
+	}
+	watchDone := make(chan watchResult, 1)
 	go func() {
 		<-start
 		stream, err := agent.WatchCommands(watchCtx, &routerv1.WatchCommandsRequest{})
 		if err != nil {
-			watchDone <- ""
+			watchDone <- watchResult{err: err}
 			return
 		}
 		response, err := stream.Recv()
 		if err != nil {
-			watchDone <- ""
+			watchDone <- watchResult{err: err}
 			return
 		}
-		watchDone <- response.GetCommand().GetCommandId()
+		watchDone <- watchResult{commandID: response.GetCommand().GetCommandId()}
 	}()
 	close(start)
 
 	cancelResult := <-cancelDone
-	stopWatch()
-	commandID := <-watchDone
-	watchWon := commandID == id
 	cancelWon := cancelResult.err == nil && cancelResult.response.GetStatus() == routerv1.CommandStatus_COMMAND_STATUS_CANCELLED
+	if cancelWon {
+		stopWatch()
+	}
+	// Проигравшая отмена не обрывает Recv: дожидаемся ответа часов с текущим дедлайном и проверяем его.
+	watch := <-watchDone
+	stopWatch()
+	commandID := watch.commandID
+	watchWon := watch.err == nil && commandID == id
 	if cancelResult.err != nil && status.Code(cancelResult.err) != codes.FailedPrecondition && status.Code(cancelResult.err) != codes.Aborted {
 		t.Fatalf("CancelCommand: %v; ожидался успех или конфликт проигравшего", cancelResult.err)
 	}
+	if !cancelWon && watch.err != nil {
+		t.Fatalf("WatchCommands Recv: %v; при проигрыше отмены команда должна прийти", watch.err)
+	}
 	if watchWon == cancelWon {
-		t.Fatalf("ожидался ровно один победитель: watch command=%q, cancel status=%v err=%v", commandID, cancelResult.response.GetStatus(), cancelResult.err)
+		t.Fatalf("ожидался ровно один победитель: watch command=%q err=%v, cancel status=%v err=%v", commandID, watch.err, cancelResult.response.GetStatus(), cancelResult.err)
 	}
 	want := "CANCELLED"
 	if watchWon {

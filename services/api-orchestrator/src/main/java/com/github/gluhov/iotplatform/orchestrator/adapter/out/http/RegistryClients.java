@@ -36,20 +36,21 @@ public final class RegistryClients {
     }
 
     public Mono<DeviceResponse> device(String id) {
-        return outboundPolicy.call("device-service", true, () -> withToken("device-service", token ->
+        return token("device-service").flatMap(token -> outboundPolicy.call("device-service", true, () ->
                 Mono.fromCallable(() -> devices(token).getDeviceById(id).getBody())
                         .subscribeOn(Schedulers.boundedElastic())));
     }
 
     public Mono<EventPage> events(String id, OffsetDateTime from, OffsetDateTime to, Integer limit, String cursor) {
-        return outboundPolicy.call("event-service", true, () -> withToken("event-service", token ->
+        return token("event-service").flatMap(token -> outboundPolicy.call("event-service", true, () ->
                 Mono.fromCallable(() -> events(token).listDeviceEvents(id, from, to, limit, cursor).getBody())
                         .subscribeOn(Schedulers.boundedElastic())));
     }
 
-    private <T> Mono<T> withToken(String target, java.util.function.Function<String, Mono<T>> request) {
-        return serviceTokens.token(target).onErrorMap(error -> new AuthorizationFailure(target, error))
-                .flatMap(request);
+    private Mono<String> token(String target) {
+        // Токен получается до повтора и breaker целевого сервиса: ошибка Keycloak не является сбоем цели.
+        return serviceTokens.token(target)
+                .onErrorMap(error -> new OutboundPolicy.NotSentException("Не получен служебный токен " + target, error));
     }
 
     private DevicesApi devices(String token) {
@@ -67,9 +68,4 @@ public final class RegistryClients {
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + token).build();
     }
 
-    public static final class AuthorizationFailure extends RuntimeException {
-        public AuthorizationFailure(String target, Throwable cause) {
-            super("Не удалось получить служебный токен для " + target, cause);
-        }
-    }
 }

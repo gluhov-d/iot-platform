@@ -72,6 +72,31 @@ class ItResilienceTest {
     }
 
     @Test
+    void givenHangingEvents_whenCompositeRead_thenChildEndsBeforeOuterDeadlineAndPartialSucceeds() {
+        var strict = new OutboundPolicy(new ResilienceConfiguration(
+                Duration.ofMillis(300), Duration.ofMillis(100), Duration.ofSeconds(2), Duration.ofSeconds(5),
+                4, 2, 50, Duration.ofSeconds(10), 1, Duration.ofMillis(10), 0.3));
+        long started = System.nanoTime();
+        String result = strict.request(strict.call("device-service", true, () -> Mono.just("card"))
+                        .flatMap(card -> strict.call("event-service", true, () -> Mono.<String>never())
+                                .map(page -> card + "+events")
+                                .onErrorResume(TimeoutException.class, ignored -> Mono.just(card + "+partial"))))
+                .block(Duration.ofSeconds(2));
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+        assertEquals("card+partial", result);
+        org.junit.jupiter.api.Assertions.assertTrue(elapsedMs < 180, "частичный ответ должен успеть до внешнего дедлайна: " + elapsedMs + " мс");
+    }
+
+    @Test
+    void givenHangingCard_whenCompositeRead_thenOuterDeadlineFails() {
+        var strict = new OutboundPolicy(new ResilienceConfiguration(
+                Duration.ofMillis(300), Duration.ofMillis(100), Duration.ofSeconds(2), Duration.ofSeconds(5),
+                4, 2, 50, Duration.ofSeconds(10), 1, Duration.ofMillis(10), 0.3));
+        StepVerifier.create(strict.request(strict.call("device-service", true, () -> Mono.<String>never())))
+                .expectError(TimeoutException.class).verify(Duration.ofSeconds(2));
+    }
+
+    @Test
     void givenTimeSpentOnAuthentication_whenReading_thenDoNotRenewBudget() {
         var attempts = new AtomicInteger();
         StepVerifier.create(policy.request(Mono.delay(Duration.ofMillis(210)).then(policy.call("device-service", true, () -> {
