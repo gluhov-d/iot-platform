@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: event-service API
   description: Внутренний API событий. Доступ только по сервисному JWT аудитории event-service.
-  version: 1.0.0
+  version: 1.0.1
 servers:
   - url: http://localhost:8107
     description: Локальный стенд
@@ -194,7 +194,7 @@ components:
         timestampMs: { type: integer, format: int64 }
         eventType: { type: string }
         sourceSystem: { type: string }
-        payload: { type: object, additionalProperties: true }
+        payload: { type: object, additionalProperties: true, nullable: true }
     EventPage:
       type: object
       required: [items]

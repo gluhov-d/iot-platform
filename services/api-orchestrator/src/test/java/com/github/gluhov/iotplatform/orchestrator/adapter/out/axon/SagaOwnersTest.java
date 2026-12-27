@@ -83,11 +83,34 @@ class SagaOwnersTest {
         when(http.event(any(), anyString(), anyString(), anyString(), anyLong(), any(), anyBoolean()))
                 .thenReturn(Mono.error(bulkheadFull));
         when(router.create(any(), anyString(), anyString(), any(), anyBoolean())).thenReturn(Mono.error(noToken));
+        when(router.cancel(anyString(), any(), anyBoolean())).thenReturn(Mono.error(breakerOpen));
         var owners = new SagaOwners(http, router);
         assertThat(owners.invoke(state(Step.SET), false).outcome()).isEqualTo(Outcome.REJECTED);
         assertThat(owners.invoke(state(Step.CREATE), false).outcome()).isEqualTo(Outcome.REJECTED);
         assertThat(owners.invoke(state(Step.EVENT), false).outcome()).isEqualTo(Outcome.REJECTED);
+        assertThat(owners.invoke(state(Step.CANCEL), false).outcome()).isEqualTo(Outcome.UNKNOWN);
         assertThat(owners.invoke(state(Step.RESTORE), false).outcome()).isEqualTo(Outcome.UNKNOWN);
+    }
+
+    @Test
+    void lookupRefusalBeforeSendKeepsUnknownForAllSteps() {
+        var http = mock(HttpSagaClient.class);
+        var router = mock(RouterSagaClient.class);
+        var breakerOpen = io.github.resilience4j.circuitbreaker.CallNotPermittedException
+                .createCallNotPermittedException(io.github.resilience4j.circuitbreaker.CircuitBreaker.ofDefaults("test"));
+        var bulkheadFull = io.github.resilience4j.bulkhead.BulkheadFullException
+                .createBulkheadFullException(io.github.resilience4j.bulkhead.Bulkhead.ofDefaults("test"));
+        var noToken = new com.github.gluhov.iotplatform.orchestrator.config.OutboundPolicy.NotSentException(
+                "no token", new RuntimeException("keycloak"));
+        when(http.change(any(), anyString(), anyString(), any(), any(), eq(true))).thenReturn(Mono.error(breakerOpen));
+        when(http.event(any(), anyString(), anyString(), anyString(), anyLong(), any(), eq(true)))
+                .thenReturn(Mono.error(bulkheadFull));
+        when(router.create(any(), anyString(), anyString(), any(), eq(true))).thenReturn(Mono.error(noToken));
+        when(router.cancel(anyString(), any(), eq(true))).thenReturn(Mono.error(breakerOpen));
+        var owners = new SagaOwners(http, router);
+        for (Step step : Step.values()) {
+            assertThat(owners.invoke(state(step), true).outcome()).as("lookup %s", step).isEqualTo(Outcome.UNKNOWN);
+        }
     }
 
     private static AxonOperationStore.State state(Step step) {

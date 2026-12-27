@@ -1,21 +1,41 @@
 package com.github.gluhov.iotplatform.orchestrator.it;
 
+import com.github.gluhov.iotplatform.orchestrator.adapter.out.auth.ServiceTokenClient;
+import com.github.gluhov.iotplatform.orchestrator.adapter.out.grpc.RouterSagaClient;
+import com.github.gluhov.iotplatform.orchestrator.config.OutboundPolicy;
+import com.github.gluhov.iotplatform.orchestrator.config.ResilienceConfiguration;
+import com.github.gluhov.iotplatform.orchestrator.domain.service.AgentUpdateSaga;
+import com.github.gluhov.iotplatform.router.v1.Command;
+import com.github.gluhov.iotplatform.router.v1.CommandStatus;
+import com.github.gluhov.iotplatform.router.v1.CreateCommandRequest;
+import com.github.gluhov.iotplatform.router.v1.CreateCommandResponse;
+import com.github.gluhov.iotplatform.router.v1.RouterAdminServiceGrpc;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.timelimiter.TimeLimiter;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
+import io.grpc.Metadata;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
+import io.grpc.ServerInterceptors;
+import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import reactor.netty.http.server.HttpServer;
 
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** Verifies orchestration boundary behavior using a real Reactor Netty event loop. */
 class ItOrchestrationTraceTest {
@@ -88,68 +108,62 @@ class ItOrchestrationTraceTest {
     }
 
     @Test
-    void givenTraceparent_whenGrpcCallMade_thenTraceparentArrivesAtLocalGrpcServer() throws Exception {
-        var received = new AtomicReference<String>();
-        var traceparentKey = io.grpc.Metadata.Key.of("traceparent", io.grpc.Metadata.ASCII_STRING_MARSHALLER);
-        var method = io.grpc.MethodDescriptor.<String, String>newBuilder()
-                .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
-                .setFullMethodName(io.grpc.MethodDescriptor.generateFullMethodName("trace.Trace", "Check"))
-                .setRequestMarshaller(stringMarshaller()).setResponseMarshaller(stringMarshaller()).build();
-        var service = io.grpc.ServerServiceDefinition.builder("trace.Trace")
-                .addMethod(method, io.grpc.stub.ServerCalls.asyncUnaryCall((request, observer) -> {
-                    observer.onNext("ok");
-                    observer.onCompleted();
-                })).build();
-        var server = io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder.forAddress(
-                        new java.net.InetSocketAddress("127.0.0.1", 0))
-                .addService(io.grpc.ServerInterceptors.intercept(service,
-                        new io.grpc.ServerInterceptor() {
-                            @Override
-                            public <ReqT, RespT> io.grpc.ServerCall.Listener<ReqT> interceptCall(
-                                    io.grpc.ServerCall<ReqT, RespT> call, io.grpc.Metadata headers,
-                                    io.grpc.ServerCallHandler<ReqT, RespT> next) {
-                                received.set(headers.get(traceparentKey));
-                                return next.startCall(call, headers);
-                            }
-                        })).build().start();
-        var channel = io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder.forAddress("127.0.0.1", server.getPort())
-                .usePlaintext().build();
-        try {
-            var tracedChannel = io.grpc.ClientInterceptors.intercept(channel,
-                    new io.grpc.ClientInterceptor() {
-                        @Override
-                        public <ReqT, RespT> io.grpc.ClientCall<ReqT, RespT> interceptCall(
-                                io.grpc.MethodDescriptor<ReqT, RespT> descriptor, io.grpc.CallOptions options,
-                                io.grpc.Channel next) {
-                            return new io.grpc.ForwardingClientCall.SimpleForwardingClientCall<>(
-                                    next.newCall(descriptor, options)) {
-                                @Override
-                                public void start(io.grpc.ClientCall.Listener<RespT> listener,
-                                                  io.grpc.Metadata headers) {
-                                    headers.put(traceparentKey, TRACEPARENT);
-                                    super.start(listener, headers);
-                                }
-                            };
-                        }
-                    });
-            assertEquals("ok", io.grpc.stub.ClientCalls.blockingUnaryCall(
-                    tracedChannel, method, io.grpc.CallOptions.DEFAULT.withDeadlineAfter(5, java.util.concurrent.TimeUnit.SECONDS), "probe"));
-            assertEquals(TRACEPARENT, received.get());
-        } finally {
-            channel.shutdownNow();
-            server.shutdownNow();
-        }
-    }
-
-    private static io.grpc.MethodDescriptor.Marshaller<String> stringMarshaller() {
-        return new io.grpc.MethodDescriptor.Marshaller<>() {
-            public java.io.InputStream stream(String value) {
-                return new java.io.ByteArrayInputStream(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            }
-            public String parse(java.io.InputStream stream) {
-                try { return new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
-                catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+    void givenTraceparent_whenRouterSagaClientCreatesCommand_thenTraceIdArrivesAtLocalGrpcServer() throws Exception {
+        var traceparentKey = Metadata.Key.of("traceparent", Metadata.ASCII_STRING_MARSHALLER);
+        var receivedTraceparent = new AtomicReference<String>();
+        var receivedRequest = new AtomicReference<CreateCommandRequest>();
+        var service = new RouterAdminServiceGrpc.RouterAdminServiceImplBase() {
+            @Override
+            public void createCommand(CreateCommandRequest request, StreamObserver<CreateCommandResponse> observer) {
+                receivedRequest.set(request);
+                observer.onNext(CreateCommandResponse.newBuilder().setCommand(Command.newBuilder()
+                        .setCommandId("cmd-1")
+                        .setRouterId(request.getRouterId())
+                        .setType(request.getType())
+                        .putAllParams(request.getParamsMap())
+                        .setStatus(CommandStatus.COMMAND_STATUS_NEW)
+                        .build()).build());
+                observer.onCompleted();
             }
         };
+        ServerInterceptor interceptor = new ServerInterceptor() {
+            @Override
+            public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
+                    ServerCall<ReqT, RespT> call, Metadata headers, ServerCallHandler<ReqT, RespT> next) {
+                receivedTraceparent.set(headers.get(traceparentKey));
+                return next.startCall(call, headers);
+            }
+        };
+        var server = io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder.forAddress(
+                        new InetSocketAddress("127.0.0.1", 0))
+                .addService(ServerInterceptors.intercept(service, interceptor))
+                .build().start();
+        try {
+            var tokens = mock(ServiceTokenClient.class);
+            when(tokens.token("router-manager")).thenReturn(Mono.just("test-token"));
+            var settings = new ResilienceConfiguration(Duration.ofSeconds(5), Duration.ofMillis(10),
+                    Duration.ofSeconds(5), Duration.ofSeconds(2), 10, 10, 50f,
+                    Duration.ofSeconds(1), 2, Duration.ofMillis(10), 0.2d);
+            var client = new RouterSagaClient(tokens, new OutboundPolicy(settings),
+                    "127.0.0.1:" + server.getPort(), Duration.ofSeconds(5));
+
+            var result = client.create(UUID.fromString("00000000-0000-0000-0000-000000000001"),
+                    "router-1", "2.0", TRACEPARENT, false).block(Duration.ofSeconds(10));
+
+            assertNotNull(receivedRequest.get(), "RPC CreateCommand должен достичь сервера");
+            assertEquals("router-1", receivedRequest.get().getRouterId());
+            assertEquals("2.0", receivedRequest.get().getParamsMap().get("version"));
+            assertNotNull(result);
+            assertEquals(AgentUpdateSaga.Outcome.CONFIRMED, result.outcome());
+            assertEquals("cmd-1", result.commandId());
+            String received = receivedTraceparent.get();
+            assertNotNull(received, "traceparent должен прийти в метаданных gRPC");
+            String[] parts = received.split("-");
+            assertEquals(4, parts.length, received);
+            assertEquals(TRACE_ID, parts[1]);
+            assertEquals(TRACEPARENT, received);
+        } finally {
+            server.shutdownNow();
+        }
     }
 }

@@ -9,7 +9,7 @@ plugins {
 }
 group = "com.github.gluhov.iotplatform"
 // Версия опубликованной библиотеки соответствует info.version OpenAPI.
-version = "1.0.0"
+version = "1.0.1"
 description = "event-service-client: DTO и клиент из OpenAPI"
 val nexusUrl = providers.gradleProperty("nexusUrl")
 val contractFile = layout.projectDirectory.file("src/main/openapi/event-service.yaml")

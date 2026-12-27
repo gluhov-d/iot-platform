@@ -54,7 +54,7 @@ dependencies {
     add(routerProtoArtifact.name, "com.github.gluhov.iotplatform:protos:1.2.0")
     implementation("io.swagger.core.v3:swagger-annotations-jakarta:2.2.30")
     implementation("org.springframework.boot:spring-boot-starter-validation")
-    implementation("com.github.gluhov.iotplatform:event-service-client:1.0.0")
+    implementation("com.github.gluhov.iotplatform:event-service-client:1.0.1")
     implementation("com.github.gluhov.iotplatform:device-service-client:1.1.0")
     implementation("org.springframework.boot:spring-boot-starter-webflux")
     implementation("org.springframework.boot:spring-boot-starter-webclient")

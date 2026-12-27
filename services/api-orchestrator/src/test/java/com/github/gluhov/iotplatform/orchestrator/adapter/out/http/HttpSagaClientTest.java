@@ -212,6 +212,110 @@ class HttpSagaClientTest {
         assertThat(downstream).hasValue(0);
     }
 
+    @Test
+    void givenChangeLookupBreakerOpen_whenLookup_thenUnknownWithoutDownstreamCall() {
+        var calls = new AtomicInteger();
+        var tokens = mock(ServiceTokenClient.class);
+        when(tokens.token("device-service")).thenReturn(Mono.just("device-token"));
+        var policy = new OutboundPolicy(new ResilienceConfiguration(TIMEOUT, Duration.ofMillis(1), TIMEOUT, TIMEOUT,
+                2, 2, 50, TIMEOUT, 1, Duration.ofMillis(10), 0.5));
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            calls.incrementAndGet();
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{}");
+        }).build().mutate();
+        var client = new HttpSagaClient(webClient, tokens, policy, "http://device-service", "http://event-service");
+        for (int i = 0; i < 2; i++) {
+            StepVerifier.create(client.change(OPERATION, "d-1", "step-1", "2.0",
+                            "00-11111111111111111111111111111111-2222222222222222-01", false))
+                    .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN))
+                    .verifyComplete();
+        }
+
+        StepVerifier.create(client.change(OPERATION, "d-1", "step-1", "2.0",
+                        "00-11111111111111111111111111111111-2222222222222222-01", true))
+                .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN))
+                .verifyComplete();
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void givenEventLookupBreakerOpen_whenLookup_thenUnknownWithoutDownstreamCall() {
+        var calls = new AtomicInteger();
+        var tokens = mock(ServiceTokenClient.class);
+        when(tokens.token("event-service")).thenReturn(Mono.just("event-token"));
+        var policy = new OutboundPolicy(new ResilienceConfiguration(TIMEOUT, Duration.ofMillis(1), TIMEOUT, TIMEOUT,
+                2, 2, 50, TIMEOUT, 1, Duration.ofMillis(10), 0.5));
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            calls.incrementAndGet();
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{}");
+        }).build().mutate();
+        var client = new HttpSagaClient(webClient, tokens, policy, "http://device-service", "http://event-service");
+        for (int i = 0; i < 2; i++) {
+            StepVerifier.create(client.event(OPERATION, "d-1", "2.0", "cmd-1", 1767225600000L,
+                            "00-11111111111111111111111111111111-2222222222222222-01", false))
+                    .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN))
+                    .verifyComplete();
+        }
+
+        StepVerifier.create(client.event(OPERATION, "d-1", "2.0", "cmd-1", 1767225600000L,
+                        "00-11111111111111111111111111111111-2222222222222222-01", true))
+                .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN))
+                .verifyComplete();
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void givenKeycloakUnavailable_whenLookupChange_thenUnknownAndNoDownstreamCall() {
+        var tokenCalls = new AtomicInteger();
+        var downstream = new AtomicInteger();
+        ExchangeFunction auth = request -> {
+            tokenCalls.incrementAndGet();
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{}");
+        };
+        var policy = new OutboundPolicy(new ResilienceConfiguration(TIMEOUT, Duration.ofMillis(1), TIMEOUT, TIMEOUT,
+                4, 10, 50, TIMEOUT, 2, Duration.ofMillis(10), 0.5));
+        var tokens = new ServiceTokenClient(WebClient.builder().exchangeFunction(auth).build(), "http://auth/token",
+                "orchestrator", "secret", Duration.ofSeconds(5), TIMEOUT,
+                mock(org.springframework.security.oauth2.jwt.ReactiveJwtDecoder.class), policy);
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            downstream.incrementAndGet();
+            return response(HttpStatus.ACCEPTED, "{}");
+        }).build().mutate();
+        var client = new HttpSagaClient(webClient, tokens, policy, "http://device-service", "http://event-service");
+        StepVerifier.create(client.change(OPERATION, "d-1", "step-1", "2.0",
+                        "00-11111111111111111111111111111111-2222222222222222-01", true))
+                .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN))
+                .verifyComplete();
+        assertThat(tokenCalls).hasValue(1);
+        assertThat(downstream).hasValue(0);
+    }
+
+    @Test
+    void givenKeycloakUnavailable_whenLookupEvent_thenUnknownAndNoDownstreamCall() {
+        var tokenCalls = new AtomicInteger();
+        var downstream = new AtomicInteger();
+        ExchangeFunction auth = request -> {
+            tokenCalls.incrementAndGet();
+            return response(HttpStatus.SERVICE_UNAVAILABLE, "{}");
+        };
+        var policy = new OutboundPolicy(new ResilienceConfiguration(TIMEOUT, Duration.ofMillis(1), TIMEOUT, TIMEOUT,
+                4, 10, 50, TIMEOUT, 2, Duration.ofMillis(10), 0.5));
+        var tokens = new ServiceTokenClient(WebClient.builder().exchangeFunction(auth).build(), "http://auth/token",
+                "orchestrator", "secret", Duration.ofSeconds(5), TIMEOUT,
+                mock(org.springframework.security.oauth2.jwt.ReactiveJwtDecoder.class), policy);
+        var webClient = WebClient.builder().exchangeFunction(request -> {
+            downstream.incrementAndGet();
+            return response(HttpStatus.ACCEPTED, "{}");
+        }).build().mutate();
+        var client = new HttpSagaClient(webClient, tokens, policy, "http://device-service", "http://event-service");
+        StepVerifier.create(client.event(OPERATION, "d-1", "2.0", "cmd-1", 1767225600000L,
+                        "00-11111111111111111111111111111111-2222222222222222-01", true))
+                .assertNext(result -> assertThat(result.outcome()).isEqualTo(AgentUpdateSaga.Outcome.UNKNOWN))
+                .verifyComplete();
+        assertThat(tokenCalls).hasValue(1);
+        assertThat(downstream).hasValue(0);
+    }
+
     private static HttpSagaClient client(ExchangeFunction exchange) {
         var tokens = mock(ServiceTokenClient.class);
         when(tokens.token("device-service")).thenReturn(Mono.just("device-token"));

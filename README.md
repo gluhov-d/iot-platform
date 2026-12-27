@@ -307,7 +307,8 @@ Namespace — `com.github.gluhov.iotplatform.events.avro`. Классы `Specifi
 (`/repository/maven-public/`), а остальные зависимости — только в Maven Central и Confluent, поэтому контракт
 нельзя подменить одноимённым артефактом из публичного репозитория. Адрес Nexus — свойство `nexusUrl`
 в корневом `gradle.properties` (`http://localhost:8091`); при другом `NEXUS_PORT` — `-PnexusUrl=…` или
-`ORG_GRADLE_PROJECT_nexusUrl`. Для первой загрузки контрактов Nexus должен быть поднят (`make nexus-up`),
+`ORG_GRADLE_PROJECT_nexusUrl`. Для первой загрузки контрактов Nexus должен быть поднят и доступен на хосте
+(`make nexus-up LOCAL_PORTS=yes`: без `LOCAL_PORTS=yes` порт Nexus на хост не публикуется, с ним — только на `127.0.0.1`),
 дальше они лежат в кеше Gradle.
 
 Схемы собирает отдельный Gradle-проект `:avros` — библиотека
@@ -329,13 +330,18 @@ Namespace — `com.github.gluhov.iotplatform.events.avro`. Классы `Specifi
 #### Конвейер публикации
 
 ```bash
-make nexus-up              # только Nexus (make up поднимает его сам)
-make registry-up       # Kafka и Schema Registry: без неё публикация в Nexus не выполняется (ниже её поднимают сами цели avros-*)
-make avros-check       # разбор схем + совместимость с Nexus и со Schema Registry (без публикации)
-make avros-release     # проверки -> сборка -> публикация (avros/scripts/publish.sh)
-make avros-up          # собрать и опубликовать текущую версию в Nexus задачей compose (вручную; make up не публикует)
-make avros-bootstrap   # выпущенные версии из git-тегов, которых нет в Nexus (если сервис закреплён на старой версии)
+make nexus-up LOCAL_PORTS=yes   # только Nexus (make up поднимает его сам); порт на 127.0.0.1 на время публикации с хоста
+make registry-up LOCAL_PORTS=yes # Kafka и Schema Registry: без неё публикация в Nexus не выполняется (ниже её поднимают сами цели avros-*)
+make avros-check LOCAL_PORTS=yes # разбор схем + совместимость с Nexus и со Schema Registry (без публикации)
+make avros-release LOCAL_PORTS=yes # проверки -> сборка -> публикация (avros/scripts/publish.sh)
+make avros-up LOCAL_PORTS=yes # вручную опубликовать текущую версию через Compose, сохранив порты для хостовых команд
+make avros-bootstrap LOCAL_PORTS=yes # выпущенные версии из git-тегов, которых нет в Nexus (если сервис закреплён на старой версии)
 ```
+
+Хостовые цели (`avros-check`, `avros-release`, `avros-bootstrap`, а также `make ds-client-release`) обращаются к
+`http://localhost:${NEXUS_PORT}` (первые три — ещё и к Schema Registry), поэтому их запускают с `LOCAL_PORTS=yes` на время
+публикации: без него базовый Compose не публикует эти порты на хосте, а `infrastructure/docker-compose.local.yaml`
+открывает их только на `127.0.0.1`. Контейнерным задачам `make avros-up` и `make protos-up` хостовые порты не нужны.
 
 `avros-release` берёт порт Nexus и учётную запись публикатора (`NEXUS_PUBLISH_USER`/`NEXUS_PUBLISH_PASSWORD`),
 порт Schema Registry и имена тем из `.env` в том виде, как их разбирает Compose, проверяет, что Nexus принимает запись
@@ -599,7 +605,7 @@ docker compose --env-file .env -f infrastructure/docker-compose.yaml --profile o
 
 ```bash
 make up                       # базовый стенд: Nexus -> сборка -> регистрация схем -> миграции -> сервисы (контракты опубликовать заранее, раздел 25)
-make nexus-up                 # только Nexus (http://localhost:8091)
+make nexus-up                 # только Nexus; с LOCAL_PORTS=yes — http://localhost:8091 (порт только на 127.0.0.1)
 make up-obs                   # с observability
 make up PROFILES=tools        # плюс Kafka UI (http://localhost:8090)
 make up PROFILES="observability platform"   # плюс окружение платформы (Postgres, Camunda, postgres-exporter)
@@ -656,7 +662,7 @@ Nexus — Maven-репозиторий, в который публикуется
   `NEXUS_PUBLISH_USER`; при каждом запуске синхронизирует его пароль с `.env`.
 
 `maven-releases` не даёт перезаписать выпущенную версию (повторная загрузка — 409). `maven-public` объединяет
-`maven-releases`, `maven-snapshots` и прокси Maven Central. Релиз avros с тегом — `make avros-release`
+`maven-releases`, `maven-snapshots` и прокси Maven Central. Релиз avros с тегом с хоста — `make avros-release LOCAL_PORTS=yes`
 (раздел 6).
 
 ## 11. Запуск сервиса из IDE
@@ -692,7 +698,8 @@ device-collector-service`), переменные — из `.env`:
 failed-events-processor — из `services/failed-events-processor/Dockerfile` (контекст — корень репозитория). Gradle внутри сборки берёт avros из Nexus хоста: compose передаёт
 аргумент `NEXUS_URL=http://host.docker.internal:${NEXUS_PORT}` и `extra_hosts: host.docker.internal:host-gateway`
 (внутри сборки `localhost` — сам контейнер сборки). Поэтому перед сборкой образа Nexus должен быть поднят и
-содержать нужную версию avros — `make up` делает это сам. Пересобрать после изменений кода:
+содержать нужную версию avros: опубликуйте её заранее (`make avros-up`, раздел 25) — `make up` контракты не публикует.
+Пересобрать после изменений кода:
 
 ```bash
 docker compose -f infrastructure/docker-compose.yaml up -d --build events-collector-service device-collector-service failed-events-processor
@@ -1008,8 +1015,8 @@ GitHub показывает `.mmd` сразу; в IntelliJ IDEA — плагин
 |---|---|
 | Schema Registry недоступен | `make health`; `curl localhost:8081/subjects`; у сервиса `SCHEMA_REGISTRY_URL` должен указывать на `http://schema-registry:8081` внутри сети compose и на `http://localhost:8081` из IDE; SR стартует после `kafka: healthy` |
 | `nexus-init` завершился с кодом 1 | `make logs S=nexus-init`. «работает только после принятия EULA» — решение о `NEXUS_ACCEPT_EULA=true` в `.env` за вами; «NEXUS_ADMIN_PASSWORD из .env не подходит» — пароль `admin` уже сменён при первом запуске, верните прежнее значение в `.env` или удалите том `nexus-data` (артефакты Nexus будут потеряны) |
-| сборка: `Could not resolve com.github.gluhov.iotplatform:avros` | Nexus не поднят или в нём нет версии: `make nexus-up && make avros-up` (для старой версии — `make avros-bootstrap`); другой порт Nexus — `-PnexusUrl=http://localhost:<NEXUS_PORT>`. В `docker build` — `Connection refused` к `host.docker.internal`: Nexus не поднят на хосте или сборка запущена без `extra_hosts` (собирайте через compose или `--add-host host.docker.internal:host-gateway`) |
-| `make avros-release` / `avros-check` с ошибкой | «Nexus не готов к записи (HTTP 000)» или «Nexus недоступен» — `make nexus-up`, `make health`; «незакоммиченные изменения» — релиз собирается только из коммита, закоммитьте `avros/` (или используйте `-SNAPSHOT`); «тег … уже есть» — версия выпущена, поднимите `version`; «в теге … version = …» — тег поставлен не на тот коммит, перенесите его (`git tag -d`, затем `git tag -a`); «Версия … уже опубликована» — поднимите `version` в `avros/build.gradle.kts`; «должна быть больше последней выпущенной» — версия ниже релиза; «Схемы несовместимы» — в перечне запись, направление (`BACKWARD`/`FORWARD`) и поле: добавьте `default` или поднимите старшую версию; «Схемы несовместимы с зарегистрированными в Schema Registry» — то же для subject и версии в Schema Registry (проверка перед загрузкой в Nexus: ничего не опубликовано), посмотреть зарегистрированное — `make schemas`; «Schema Registry недоступна» / «Не задан -PschemaRegistryUrl» — `make registry-up`, прямой `./gradlew :avros:publish` без `-PschemaRegistryUrl`/`-PschemaSubjects` не работает; `401 Unauthorized` при PUT — пароль публикатора в Nexus не совпадает с `.env`, перезапустите `nexus-init` (`make nexus-up`) |
+| сборка: `Could not resolve com.github.gluhov.iotplatform:avros` | Nexus не поднят или в нём нет версии: для сборки с хоста — `make nexus-up LOCAL_PORTS=yes && make avros-up LOCAL_PORTS=yes` (для старой версии — `make avros-bootstrap LOCAL_PORTS=yes`); другой порт Nexus — `-PnexusUrl=http://localhost:<NEXUS_PORT>`. В `docker build` — `Connection refused` к `host.docker.internal`: Nexus не поднят на хосте или сборка запущена без `extra_hosts` (собирайте через compose или `--add-host host.docker.internal:host-gateway`) |
+| `make avros-release` / `avros-check` с ошибкой | «Nexus не готов к записи (HTTP 000)» или «Nexus недоступен» — `make nexus-up LOCAL_PORTS=yes`, `make health` (хостовая проверка идёт на localhost; без `LOCAL_PORTS=yes` порт не опубликован); «незакоммиченные изменения» — релиз собирается только из коммита, закоммитьте `avros/` (или используйте `-SNAPSHOT`); «тег … уже есть» — версия выпущена, поднимите `version`; «в теге … version = …» — тег поставлен не на тот коммит, перенесите его (`git tag -d`, затем `git tag -a`); «Версия … уже опубликована» — поднимите `version` в `avros/build.gradle.kts`; «должна быть больше последней выпущенной» — версия ниже релиза; «Схемы несовместимы» — в перечне запись, направление (`BACKWARD`/`FORWARD`) и поле: добавьте `default` или поднимите старшую версию; «Схемы несовместимы с зарегистрированными в Schema Registry» — то же для subject и версии в Schema Registry (проверка перед загрузкой в Nexus: ничего не опубликовано), посмотреть зарегистрированное — `make schemas`; «Schema Registry недоступна» / «Не задан -PschemaRegistryUrl» — `make registry-up LOCAL_PORTS=yes`, прямой `./gradlew :avros:publish` без `-PschemaRegistryUrl`/`-PschemaSubjects` не работает; `401 Unauthorized` при PUT — пароль публикатора в Nexus не совпадает с `.env`, перезапустите `nexus-init` (`make nexus-up`) |
 | Kafka-темы не создались | `docker compose -f infrastructure/docker-compose.yaml logs kafka-init` (код выхода — `make health`); скрипт `infrastructure/init/kafka/init-topics.sh` должен быть исполняемым; `make topics` — есть ли `events`/`devices`/`failed-events` и `cleanup.policy`. `--if-not-exists` не меняет настройки существующей темы. Для `devices` политику `delete` и `retention.ms` `kafka-init` выставляет при каждом запуске; остальные настройки — `kafka-configs.sh --alter` или `make kafka-reset` (удалит данные Kafka) |
 | ClickHouse недоступен | `make health` — healthcheck ждёт таблицу `device_outbox` в базе `CLICKHOUSE_DB`; порт HTTP `8123` (native на хосте — `9010`); `CLICKHOUSE_DATABASE=iot_platform`; `01-schema.sh` выполняется только на пустом томе — после его правки `make clean && make up` |
 | outbox не публикуется | `make redis-cli` → `GET outbox:lease`, `PTTL outbox:lease` (кто держит аренду); метрика `outbox_pending_count` растёт; `outbox_publish_fail_total` и логи со `status=FAILED` (`last_error` в `device_outbox`); записи с `attempts >= OUTBOX_MAX_ATTEMPTS` больше не выбираются |
@@ -2063,14 +2070,25 @@ RM_LOAD_CONFIRM_DISPOSABLE=yes RM_LOAD_RESTART_POSTGRES=yes make rm-load
 соберутся, пока версии не опубликованы. Опубликуйте артефакты по порядку и только потом поднимайте стенд:
 
 ```bash
-make nexus-up
-make avros-up           # avros в Nexus (или make avros-release с хоста: проверки, публикация и тег)
-make protos-up
-make ds-client-release  # device-service-client
+make nexus-up LOCAL_PORTS=yes   # порт Nexus на 127.0.0.1 на время публикации с хоста
+make avros-up LOCAL_PORTS=yes   # avros в Nexus (или make avros-release LOCAL_PORTS=yes с хоста: проверки, публикация и тег)
+make protos-up LOCAL_PORTS=yes
+make ds-client-release LOCAL_PORTS=yes # device-service-client; скрипт ходит в localhost:${NEXUS_PORT}
 source avros/scripts/nexus-env.sh
 require_nexus
 with_publisher ./gradlew --console=plain --no-daemon :services:event-service-client:build :services:event-service-client:publish -PnexusUrl="${NEXUS_URL}"
 ```
+
+Без `LOCAL_PORTS=yes` базовый Compose не объявляет хостовый порт Nexus (и Schema Registry); с `LOCAL_PORTS=yes`
+подключается `infrastructure/docker-compose.local.yaml` и порт публикуется только на `127.0.0.1`. Это нужно хостовым
+командам публикации (`make avros-release`, `make avros-check`, `make avros-bootstrap`, `make ds-client-release` и
+ручному `with_publisher` ниже): они обращаются к `http://localhost:${NEXUS_PORT}` (avros-цели — ещё и к Schema
+Registry), и без опубликованного порта проверки Nexus/Schema Registry получат HTTP 000. Поэтому в блоке выше
+`LOCAL_PORTS=yes` передан всем командам make на время публикации: иначе Compose при следующей команде без override
+пересоздаст Nexus и Schema Registry без портов. Обычный `make up` и `make nexus-up` без `LOCAL_PORTS=yes` порты на
+хост не публикуют; контейнерным `make avros-up` и `make protos-up` достаточно сети Compose. На Linux для сборки
+без хостового порта используй `make up`: Makefile передаст сборщику адрес контейнера Nexus. На macOS сборка
+обращается к `host.docker.internal:${NEXUS_PORT}` — для пересборки оставь `LOCAL_PORTS=yes`.
 
 Отдельной цели make для `event-service-client` нет: он публикуется вручную командой выше (аналог `make ds-client-release`,
 учётная запись публикатора и адрес Nexus берутся из корневого `.env` через `avros/scripts/nexus-env.sh`). Повторная

@@ -18,6 +18,7 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.MountableFile;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
@@ -130,18 +131,29 @@ class ItEventHttpTest {
         var byId = get("/api/v1/events/bad-json", token);
         assertEquals(200, byId.statusCode());
         var event = JSON.readTree(byId.body());
-        assertTrue(event.path("payload").isNull(), byId.body());
+        assertExplicitNullPayload(event, byId.body());
+        var objectById = get("/api/v1/events/good-json", token);
+        assertEquals(200, objectById.statusCode());
+        var objectEvent = JSON.readTree(objectById.body());
+        assertTrue(objectEvent.path("payload").isObject(), objectById.body());
+        assertEquals(1, objectEvent.at("/payload/k").asInt(), objectById.body());
         var page = get("/api/v1/devices/d3/events?from=2026-12-10T00:00:00Z&to=2026-12-12T00:00:00Z&limit=100", token);
         assertEquals(200, page.statusCode());
         var items = JSON.readTree(page.body()).path("items");
         assertEquals(3, items.size(), page.body());
         for (var item : items) {
             if ("good-json".equals(item.path("eventId").asText())) {
+                assertTrue(item.path("payload").isObject(), item.toString());
                 assertEquals(1, item.at("/payload/k").asInt(), item.toString());
             } else {
-                assertTrue(item.path("payload").isNull(), item.toString());
+                assertExplicitNullPayload(item, item.toString());
             }
         }
+    }
+
+    private static void assertExplicitNullPayload(JsonNode event, String body) {
+        assertTrue(event.has("payload"), "payload должен присутствовать явно: " + body);
+        assertTrue(event.get("payload").isNull(), body);
     }
 
     @Test void givenInvalidDeviceId_whenListing_thenBadRequest() throws Exception {

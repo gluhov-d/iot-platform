@@ -80,8 +80,7 @@ public final class HttpSagaClient {
                         return fromHttp(error, null, null, false);
                     }
                 }).subscribeOn(Schedulers.boundedElastic())))
-                .onErrorResume(WebClientResponseException.class, error ->
-                        lookup ? Mono.error(error) : Mono.just(fromHttp(error, null, null, false)));
+                .onErrorResume(error -> failure(error, lookup));
     }
 
     public Mono<Result> event(UUID operationId, String deviceId, String version, String commandId,
@@ -120,8 +119,16 @@ public final class HttpSagaClient {
                         return fromHttp(error, null, null, false);
                     }
                 }).subscribeOn(Schedulers.boundedElastic())))
-                .onErrorResume(WebClientResponseException.class, error ->
-                        lookup ? Mono.error(error) : Mono.just(fromHttp(error, null, null, false)));
+                .onErrorResume(error -> failure(error, lookup));
+    }
+
+    private static Mono<Result> failure(Throwable error, boolean lookup) {
+        // На сверке отказ политики или токена до вызова оставляет исход неизвестным, а не доказанным отказом.
+        if (lookup && OutboundPolicy.notSent(error))
+            return Mono.just(result(AgentUpdateSaga.Outcome.UNKNOWN, null, null));
+        if (error instanceof WebClientResponseException http)
+            return lookup ? Mono.error(http) : Mono.just(fromHttp(http, null, null, false));
+        return Mono.error(error);
     }
 
     private static boolean samePayload(Map<String, Object> payload, UUID operationId, String commandId, String version) {

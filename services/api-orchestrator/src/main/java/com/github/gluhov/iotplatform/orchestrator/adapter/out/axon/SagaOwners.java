@@ -36,8 +36,9 @@ public final class SagaOwners implements SagaWorker.Owner {
                         stepId(state, "agent-restore"), null, state.accepted().traceparent(), lookup).block());
             };
         } catch (RuntimeException failure) {
-            // Отказ до отправки (breaker, bulkhead, служебный токен) — доказанный отказ шага, а не неизвестный исход.
-            if (com.github.gluhov.iotplatform.orchestrator.config.OutboundPolicy.notSent(failure)
+            // Отказ до отправки на SEND (breaker, bulkhead, служебный токен) — доказанный отказ шага,
+            // а не неизвестный исход. Неудачная сверка (LOOKUP) не доказывает отказ уже принятой операции.
+            if (!lookup && com.github.gluhov.iotplatform.orchestrator.config.OutboundPolicy.notSent(failure)
                     && state.step() != Step.CANCEL && state.step() != Step.RESTORE) {
                 return new SagaWorker.Reply(Outcome.REJECTED, null, null, state.commandId());
             }
