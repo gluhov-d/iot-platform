@@ -11,6 +11,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = {"spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
                 "spring.security.oauth2.resourceserver.jwt.issuer-uri=http://127.0.0.1:1/realms/iot-platform",
+                "spring.security.oauth2.resourceserver.jwt.jwk-connect-timeout=2s",
+                "spring.security.oauth2.resourceserver.jwt.jwk-read-timeout=2s",
                 "events.topic=events", "events.publish-timeout=2s", "events.default-limit=50",
                 "SCHEMA_REGISTRY_URL=http://127.0.0.1:1", "EVENT_KAFKA_MAX_BLOCK_MS=1000",
                 "EVENT_KAFKA_DELIVERY_TIMEOUT_MS=3000", "EVENT_KAFKA_REQUEST_TIMEOUT_MS=1000"})

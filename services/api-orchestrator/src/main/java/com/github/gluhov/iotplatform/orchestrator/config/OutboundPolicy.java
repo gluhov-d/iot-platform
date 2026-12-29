@@ -40,6 +40,7 @@ public final class OutboundPolicy {
     private static final Object DEADLINE = new Object();
     private final Map<String, Policy> policies = new HashMap<>();
     private final ResilienceConfiguration settings;
+    private com.github.gluhov.iotplatform.orchestrator.support.OrchestrationMetrics metrics;
 
     public OutboundPolicy(ResilienceConfiguration settings) {
         this.settings = settings;
@@ -55,8 +56,10 @@ public final class OutboundPolicy {
 
     @org.springframework.beans.factory.annotation.Autowired
     void observe(com.github.gluhov.iotplatform.orchestrator.support.OrchestrationMetrics metrics) {
+        this.metrics = metrics;
         policies.forEach((name, policy) -> {
             metrics.breakerState(name, policy.breaker().getState().name());
+            metrics.observeBulkhead(name, policy.bulkhead());
             policy.breaker().getEventPublisher().onStateTransition(event ->
                     metrics.breakerState(name, event.getStateTransition().getToState().name()));
         });
@@ -84,7 +87,11 @@ public final class OutboundPolicy {
             }
             // Одна аренда и один исход на весь вызов, включая паузы между попытками.
             return bounded(attempt, deadline).transformDeferred(CircuitBreakerOperator.of(policy.breaker()))
-                    .transformDeferred(BulkheadOperator.of(policy.bulkhead()));
+                    .transformDeferred(BulkheadOperator.of(policy.bulkhead()))
+                    .doOnError(BulkheadFullException.class, ignored -> {
+                        var observer = metrics;
+                        if (observer != null) observer.bulkheadRejected(dependency);
+                    });
         });
     }
 

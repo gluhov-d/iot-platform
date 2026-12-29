@@ -15,7 +15,10 @@ import org.springframework.security.oauth2.jwt.*;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.web.client.RestTemplate;
 
+import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -31,8 +34,15 @@ class EventSecurity {
         throw new ResponseStatusException(HttpStatus.FORBIDDEN);
     }
 
-    @Bean JwtDecoder decoder(@Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuer) {
-        var decoder = NimbusJwtDecoder.withJwkSetUri(issuer + "/protocol/openid-connect/certs").build();
+    @Bean JwtDecoder decoder(@Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuer,
+                             @Value("${spring.security.oauth2.resourceserver.jwt.jwk-connect-timeout}") Duration connectTimeout,
+                             @Value("${spring.security.oauth2.resourceserver.jwt.jwk-read-timeout}") Duration readTimeout) {
+        var requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(connectTimeout);
+        requestFactory.setReadTimeout(readTimeout);
+        var restOperations = new RestTemplate(requestFactory);
+        var decoder = NimbusJwtDecoder.withJwkSetUri(issuer + "/protocol/openid-connect/certs")
+                .restOperations(restOperations).build();
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(issuer),
                 jwt -> CLIENT.equals(jwt.getClaimAsString("azp")) && CLIENT.equals(jwt.getClaimAsString("client_id"))
                         && jwt.getSubject() != null && jwt.getExpiresAt() != null && !jwt.hasClaim("sid")

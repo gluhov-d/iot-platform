@@ -38,7 +38,7 @@ public class EventIngestionService implements IngestEventUseCase {
         DeviceEventRecord eventRecord = mapper.toEventRecord(event, now);
         persist("insert device_events", () -> eventRepository.insert(eventRecord));
         // Аудит обновления не является телеметрией и не должен создавать устройство в реестре.
-        if (event.getDevice() == null && "api-orchestrator".equals(event.getSourceSystem())
+        if ("api-orchestrator".equals(event.getSourceSystem())
                 && "AGENT_UPDATE_ACCEPTED".equals(event.getEventType())) {
             metrics.eventProcessed();
             return;

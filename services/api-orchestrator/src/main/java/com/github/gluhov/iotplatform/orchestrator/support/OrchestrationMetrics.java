@@ -1,5 +1,6 @@
 package com.github.gluhov.iotplatform.orchestrator.support;
 
+import io.github.resilience4j.bulkhead.Bulkhead;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
@@ -41,5 +42,23 @@ public final class OrchestrationMetrics {
                         states -> state.equals(states.get(dependency)) ? 1 : 0)
                 .tags(Tags.of("dependency", dependency, "state", state))
                 .register(registry);
+    }
+
+    public void observeBulkhead(String dependency, Bulkhead bulkhead) {
+        Gauge.builder("orchestration.bulkhead.active.calls", bulkhead,
+                        value -> value.getMetrics().getMaxAllowedConcurrentCalls()
+                                - value.getMetrics().getAvailableConcurrentCalls())
+                .tag("dependency", dependency)
+                .description("Число занятых слотов bulkhead исходящей зависимости")
+                .register(registry);
+        Gauge.builder("orchestration.bulkhead.max.allowed.calls", bulkhead,
+                        value -> value.getMetrics().getMaxAllowedConcurrentCalls())
+                .tag("dependency", dependency)
+                .description("Максимальное число одновременных вызовов bulkhead")
+                .register(registry);
+    }
+
+    public void bulkheadRejected(String dependency) {
+        registry.counter("orchestration.bulkhead.rejected", "dependency", dependency).increment();
     }
 }

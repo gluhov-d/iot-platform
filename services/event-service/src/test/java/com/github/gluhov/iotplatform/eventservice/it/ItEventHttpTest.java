@@ -61,6 +61,8 @@ class ItEventHttpTest {
 
     @DynamicPropertySource static void settings(DynamicPropertyRegistry properties) {
         properties.add("spring.security.oauth2.resourceserver.jwt.issuer-uri", ItEventHttpTest::issuer);
+        properties.add("spring.security.oauth2.resourceserver.jwt.jwk-connect-timeout", () -> Duration.ofSeconds(2));
+        properties.add("spring.security.oauth2.resourceserver.jwt.jwk-read-timeout", () -> Duration.ofSeconds(2));
         properties.add("spring.datasource.url", CH::getJdbcUrl);
         properties.add("spring.datasource.username", CH::getUsername);
         properties.add("spring.datasource.password", CH::getPassword);

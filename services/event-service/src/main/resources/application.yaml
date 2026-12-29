@@ -1,4 +1,10 @@
 spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-connect-timeout: ${KEYCLOAK_JWK_CONNECT_TIMEOUT}
+          jwk-read-timeout: ${KEYCLOAK_JWK_READ_TIMEOUT}
   jackson:
     deserialization:
       fail-on-unknown-properties: true
