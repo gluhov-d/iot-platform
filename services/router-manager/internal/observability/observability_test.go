@@ -296,6 +296,40 @@ func TestMetricsWatchStreamsGaugeFollowsOpenAndClose(t *testing.T) {
 	}
 }
 
+func TestMetricsAdminMethodsArePreinitialized(t *testing.T) {
+	m := NewMetrics()
+	mfs, err := m.Registry().Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	found := map[string]bool{}
+	for _, mf := range mfs {
+		if mf.GetName() != "grpc_server_handled_total" {
+			continue
+		}
+		for _, metric := range mf.GetMetric() {
+			for _, lp := range metric.GetLabel() {
+				if lp.GetName() == "grpc_method" {
+					found[lp.GetValue()] = true
+				}
+			}
+		}
+	}
+	for _, method := range []string{"FindCommandByRequestId", "CancelCommand"} {
+		if !found[method] {
+			t.Errorf("нет заранее созданной gRPC метрики для %s", method)
+		}
+	}
+}
+
+func TestMetricsCancelledStatusIsPreinitialized(t *testing.T) {
+	m := NewMetrics()
+	got := metricValues(t, m, "router_manager_commands", "status")
+	if value, ok := got[string(model.StatusCancelled)]; !ok || value != 0 {
+		t.Fatalf("commands{status=%s} = %v (есть=%v), want 0", model.StatusCancelled, value, ok)
+	}
+}
+
 // Метод потока заведён заранее вместе с остальными методами сервиса.
 func TestMetricsWatchCommandsMethodSeriesExist(t *testing.T) {
 	m := NewMetrics()

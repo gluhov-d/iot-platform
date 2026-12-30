@@ -1020,6 +1020,11 @@
           "expr": "{service=\"events-collector-service\"} | json | status=~\"$status\""
         }
       ]
-    }
+    },
+    {"id": 900, "type": "timeseries", "title": "CPU процесса", "gridPos": {"x": 0, "y": 55, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []}, "targets": [{"refId": "A", "expr": "process_cpu_usage{job=\"events-collector-service\"}"}]},
+    {"id": 901, "type": "timeseries", "title": "Заблокированные потоки JVM", "gridPos": {"x": 12, "y": 55, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "jvm_threads_states_threads{job=\"events-collector-service\",state=\"blocked\"}"}]},
+    {"id": 902, "type": "timeseries", "title": "Память кучи, по экземплярам", "gridPos": {"x": 0, "y": 63, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by(instance) (jvm_memory_used_bytes{job=\"events-collector-service\",area=\"heap\"})"}]},
+    {"id": 903, "type": "timeseries", "title": "Недоступные экземпляры", "gridPos": {"x": 12, "y": 63, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "1 - up{job=\"events-collector-service\"}"}]},
+    {"id": 904, "type": "timeseries", "title": "Среднее время этапа приёма", "gridPos": {"x": 0, "y": 71, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by(step) (rate(events_ingest_step_seconds_sum{job=\"events-collector-service\"}[$__rate_interval])) / sum by(step) (rate(events_ingest_step_seconds_count{job=\"events-collector-service\"}[$__rate_interval]))"}]}
   ]
 }

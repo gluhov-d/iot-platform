@@ -1,0 +1,39 @@
+# ShardingSphere-Proxy 5.5.3: ограниченное чтение журнала с первичных шардов.
+# У пользователя Proxy есть доступ только к этой логической базе; backend device_reader имеет SELECT
+# только на device_agent_changes (права PostgreSQL создаются миграцией V4).
+databaseName: devices_journal
+
+dataSources:
+  shard_0:
+    url: jdbc:postgresql://postgres-shard-0:5432/shard_0?stringtype=unspecified&options=-c%20statement_timeout%3D${SHARD_STATEMENT_TIMEOUT_MS}%20-c%20lock_timeout%3D${SHARD_LOCK_TIMEOUT_MS}
+    username: 'device_reader'
+    password: '${SHARD_READER_PASSWORD}'
+    connectionTimeoutMilliseconds: ${SHARD_CONNECTION_TIMEOUT_MS}
+    idleTimeoutMilliseconds: 60000
+    maxLifetimeMilliseconds: 1800000
+    maxPoolSize: 10
+    minPoolSize: 1
+  shard_1:
+    url: jdbc:postgresql://postgres-shard-1:5432/shard_1?stringtype=unspecified&options=-c%20statement_timeout%3D${SHARD_STATEMENT_TIMEOUT_MS}%20-c%20lock_timeout%3D${SHARD_LOCK_TIMEOUT_MS}
+    username: 'device_reader'
+    password: '${SHARD_READER_PASSWORD}'
+    connectionTimeoutMilliseconds: ${SHARD_CONNECTION_TIMEOUT_MS}
+    idleTimeoutMilliseconds: 60000
+    maxLifetimeMilliseconds: 1800000
+    maxPoolSize: 10
+    minPoolSize: 1
+
+rules:
+  - !SHARDING
+    tables:
+      device_agent_changes:
+        actualDataNodes: shard_0.device_agent_changes,shard_1.device_agent_changes
+        databaseStrategy:
+          standard:
+            shardingColumn: device_id
+            shardingAlgorithmName: device_id_hash
+    shardingAlgorithms:
+      device_id_hash:
+        type: INLINE
+        props:
+          algorithm-expression: shard_${(device_id.hashCode() % 2).abs()}

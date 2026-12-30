@@ -46,6 +46,7 @@ class ItDeviceCommandsTest extends AbstractItTest {
     private static final HttpClient HTTP = HttpClient.newHttpClient();
 
     private static String consumerToken;
+    private static String agentToken;
 
     @Autowired
     private JdbcClient jdbc;
@@ -55,6 +56,86 @@ class ItDeviceCommandsTest extends AbstractItTest {
         // Сервисная учётная запись с devices.read и devices.write (realm, роль в roles.client)
         consumerToken = new KeycloakTokens(keycloakUrl(), KEYCLOAK_ADMIN, KEYCLOAK_ADMIN_PASSWORD)
                 .clientCredentials("device-service-consumer", CONSUMER_SECRET);
+        var keycloak = new KeycloakTokens(keycloakUrl(), KEYCLOAK_ADMIN, KEYCLOAK_ADMIN_PASSWORD);
+        agentToken = keycloak.orchestratorToken(ORCHESTRATOR_SECRET, "access-device-service");
+    }
+
+    @Test
+    void givenAgentVersionChange_whenPostedAndRead_thenKafkaAckAndPrimaryJournalResult() throws Exception {
+        String id = newId();
+        String lookupStep = "step-" + UUID.randomUUID();
+        String operationId = UUID.randomUUID().toString();
+        jdbc.sql("INSERT INTO device_agent_changes (device_id, step_id, operation_id, old_version, new_version, " +
+                        "router_id, result) VALUES (:deviceId, :stepId, :operationId, NULL, '3.1.0', 'router-1', 'APPLIED')")
+                .param("deviceId", id).param("stepId", lookupStep).param("operationId", operationId).update();
+        String before = agentJournalSnapshot(id);
+        String stepId = "step-" + UUID.randomUUID();
+        String request = "{\"stepId\":\"" + stepId + "\",\"operationId\":\"" + operationId
+                + "\",\"action\":\"SET\",\"targetVersion\":\"3.1.0\"}";
+
+        HttpResponse<String> accepted;
+        List<ConsumerRecord<String, DeviceInfo>> messages;
+        try (KafkaConsumer<String, DeviceInfo> consumer = devicesConsumer()) {
+            accepted = sendAgentJson("POST", "/api/v1/devices/" + id + "/agent-version-changes", request);
+            messages = awaitMessages(consumer, id);
+        }
+        HttpResponse<String> result = sendAgentJson("GET",
+                "/api/v1/devices/" + id + "/agent-version-changes/" + lookupStep, null);
+
+        assertThat(accepted.statusCode()).isEqualTo(202);
+        assertThat(messages).hasSize(1);
+        DeviceInfo message = messages.get(0).value();
+        assertThat(message.getOperation()).isEqualTo(OperationType.UNKNOWN);
+        assertThat(message.getDevice()).isNull();
+        assertThat(message.getAgentVersionChange().getOperationId()).isEqualTo(operationId);
+        assertThat(message.getAgentVersionChange().getStepId()).isEqualTo(stepId);
+        assertThat(message.getAgentVersionChange().getAction().name()).isEqualTo("SET");
+        assertThat(message.getAgentVersionChange().getTargetVersion()).isEqualTo("3.1.0");
+        assertThat(result.statusCode()).isEqualTo(200);
+        assertThat(result.body()).contains("\"result\":\"APPLIED\"", "\"routerId\":\"router-1\"")
+                .contains("\"oldVersion\":null");
+        assertThat(agentJournalSnapshot(id)).isEqualTo(before);
+    }
+
+    @Test
+    void givenAgentKafkaAckTimeout_whenSet_thenOutcomeIsExplicitlyUnknown() throws Exception {
+        String id = newId();
+        String kafkaId = KAFKA.getContainerId();
+        String request = "{\"stepId\":\"step-" + UUID.randomUUID() + "\",\"operationId\":\""
+                + UUID.randomUUID() + "\",\"action\":\"SET\",\"targetVersion\":\"3.2.0\"}";
+        HttpResponse<String> response;
+        DockerClientFactory.instance().client().pauseContainerCmd(kafkaId).exec();
+        try {
+            response = sendAgentJson("POST", "/api/v1/devices/" + id + "/agent-version-changes", request);
+        } finally {
+            DockerClientFactory.instance().client().unpauseContainerCmd(kafkaId).exec();
+        }
+
+        assertThat(response.statusCode()).isEqualTo(503);
+        assertThat(response.body()).contains("COMMAND_OUTCOME_UNKNOWN");
+    }
+
+    @Test
+    void givenRestoreAgentVersionChange_whenPosted_thenPreviousVersionIsNotSentByCaller() throws Exception {
+        String id = newId();
+        String stepId = "restore-" + UUID.randomUUID();
+        String request = "{\"stepId\":\"" + stepId + "\",\"operationId\":\"" + UUID.randomUUID()
+                + "\",\"action\":\"RESTORE\"}";
+        HttpResponse<String> accepted;
+        List<ConsumerRecord<String, DeviceInfo>> messages;
+        try (KafkaConsumer<String, DeviceInfo> consumer = devicesConsumer()) {
+            accepted = sendAgentJson("POST", "/api/v1/devices/" + id + "/agent-version-changes", request);
+            messages = awaitMessages(consumer, id);
+        }
+
+        assertThat(accepted.statusCode()).isEqualTo(202);
+        assertThat(messages).hasSize(1);
+        DeviceInfo message = messages.get(0).value();
+        assertThat(message.getOperation()).isEqualTo(OperationType.UNKNOWN);
+        assertThat(message.getDevice()).isNull();
+        assertThat(message.getAgentVersionChange().getStepId()).isEqualTo(stepId);
+        assertThat(message.getAgentVersionChange().getAction().name()).isEqualTo("RESTORE");
+        assertThat(message.getAgentVersionChange().getTargetVersion()).isNull();
     }
 
     @Test
@@ -205,7 +286,7 @@ class ItDeviceCommandsTest extends AbstractItTest {
         Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
 
         assertThat(response.statusCode()).isEqualTo(503);
-        assertThat(response.body()).contains("\"code\":\"COMMAND_NOT_ACCEPTED\"");
+        assertThat(response.body()).contains("\"code\":\"COMMAND_OUTCOME_UNKNOWN\"");
         // Срок отправки в тестовом профиле - 2 с; запас на HTTP и прогрев. Раньше ответ ждал 60 с (наблюдение Kafka)
         assertThat(elapsed).isLessThan(Duration.ofSeconds(6));
     }
@@ -370,6 +451,17 @@ class ItDeviceCommandsTest extends AbstractItTest {
         return sendJson("PUT", "/api/v1/devices/" + id, body);
     }
 
+    private HttpResponse<String> sendAgentJson(String method, String path, String body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .timeout(Duration.ofSeconds(30))
+                .header("Authorization", "Bearer " + agentToken)
+                .header("Content-Type", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
     private HttpResponse<String> sendJson(String method, String path, String body) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .timeout(Duration.ofSeconds(30))
@@ -436,7 +528,20 @@ class ItDeviceCommandsTest extends AbstractItTest {
         return "it-cmd-" + UUID.randomUUID();
     }
 
-    /** Строка шарда напрямую (как запись device-collector-service); карточка есть, если tenant != null. */
+    private String agentJournalSnapshot(String deviceId) {
+        return jdbc.sql("""
+                SELECT COALESCE(json_agg(row_to_json(changes) ORDER BY changes.step_id)::text, '[]')
+                FROM (
+                    SELECT device_id, step_id, operation_id, old_version, new_version, router_id, result, reason, created_at
+                    FROM device_agent_changes
+                    WHERE device_id = :deviceId
+                ) changes
+                """)
+                .param("deviceId", deviceId)
+                .query(String.class)
+                .single();
+    }
+
     private void insertDevice(String id, String tenant, long version, boolean deleted) {
         jdbc.sql("""
                         INSERT INTO devices (device_id, name, tenant_id, owner_id, device_type, serial_number, manufacturer,

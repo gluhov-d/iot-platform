@@ -865,6 +865,10 @@
           "legendFormat": "промолчал"
         }
       ]
-    }
+    },
+    {"id": 900, "type": "timeseries", "title": "CPU, ядер", "gridPos": {"x": 0, "y": 60, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "rate(process_cpu_seconds_total{job=\"router-manager\"}[$__rate_interval])"}]},
+    {"id": 901, "type": "timeseries", "title": "Горутины", "gridPos": {"x": 12, "y": 60, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "go_goroutines{job=\"router-manager\"}"}]},
+    {"id": 902, "type": "timeseries", "title": "Память процесса", "gridPos": {"x": 0, "y": 68, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []}, "targets": [{"refId": "A", "expr": "process_resident_memory_bytes{job=\"router-manager\"}"}]},
+    {"id": 903, "type": "timeseries", "title": "Недоступные экземпляры", "gridPos": {"x": 12, "y": 68, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "targets": [{"refId": "A", "expr": "1 - up{job=\"router-manager\"}"}]}
   ]
 }

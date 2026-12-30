@@ -54,6 +54,8 @@ const (
 var grpcMethods = [][2]string{
 	{"iotplatform.router.v1.RouterAdminService", "CreateCommand"},
 	{"iotplatform.router.v1.RouterAdminService", "GetCommand"},
+	{"iotplatform.router.v1.RouterAdminService", "FindCommandByRequestId"},
+	{"iotplatform.router.v1.RouterAdminService", "CancelCommand"},
 	{"iotplatform.router.v1.RouterAgentService", "PollCommand"},
 	{"iotplatform.router.v1.RouterAgentService", "WatchCommands"},
 	{"iotplatform.router.v1.RouterAgentService", "ReportResult"},
@@ -153,7 +155,7 @@ func NewMetrics() *Metrics {
 	return m
 }
 
-var allStatuses = []model.Status{model.StatusNew, model.StatusSent, model.StatusSuccess, model.StatusFailed}
+var allStatuses = []model.Status{model.StatusNew, model.StatusSent, model.StatusSuccess, model.StatusFailed, model.StatusCancelled}
 
 // Registry — реестр метрик (для HTTP-обработчика и проверок).
 func (m *Metrics) Registry() *prometheus.Registry { return m.reg }

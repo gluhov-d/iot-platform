@@ -1,0 +1,70 @@
+apiVersion: 1
+
+# Пересылка уведомлений намеренно не настраивается: текущая политика Grafana
+# хранит и показывает активный MANUAL_REVIEW в Grafana, без SMTP/внешнего получателя.
+
+groups:
+  - orgId: 1
+    name: orchestration-manual-review
+    folder: IoT Platform
+    interval: 10s
+    rules:
+      - uid: orchestration-manual-review
+        title: OrchestrationManualReview
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          service: api-orchestrator
+        annotations:
+          summary: 'Есть операции API-оркестратора в MANUAL_REVIEW'
+          description: 'Проверьте журнал саги, состояние команды router-manager и фактическую версию устройства; не повторяйте неизвестную запись вслепую.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'max(orchestration_manual_review{job="api-orchestrator"})'
+              queryType: instant
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    type: last
+                  type: query

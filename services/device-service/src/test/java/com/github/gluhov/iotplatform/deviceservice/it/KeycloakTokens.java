@@ -45,6 +45,12 @@ final class KeycloakTokens {
                 "grant_type", "client_credentials", "client_id", clientId, "client_secret", secret));
     }
 
+    String orchestratorToken(String secret, String scope) throws Exception {
+        return tokenAt(realmUrl("/protocol/openid-connect/token"), Map.of(
+                "grant_type", "client_credentials", "client_id", "api-orchestrator-internal",
+                "client_secret", secret, "scope", scope));
+    }
+
     /** Токен пользователя (password grant) через публичный клиент с прямым входом. */
     String userToken(String clientId, String username, String password) throws Exception {
         return tokenAt(realmUrl("/protocol/openid-connect/token"), Map.of(

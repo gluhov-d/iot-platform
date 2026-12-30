@@ -44,6 +44,7 @@ public abstract class AbstractItTest {
     // Секреты и пароли создаются при каждом запуске, в коде их нет
     protected static final String KEYCLOAK_ADMIN = "it-admin";
     protected static final String KEYCLOAK_ADMIN_PASSWORD = UUID.randomUUID().toString();
+    protected static final String ORCHESTRATOR_SECRET = UUID.randomUUID().toString();
     protected static final String CONSUMER_SECRET = UUID.randomUUID().toString();
     protected static final String READER_SECRET = UUID.randomUUID().toString();
 
@@ -95,6 +96,8 @@ public abstract class AbstractItTest {
             .withEnv("KC_HOSTNAME_STRICT", "false")
             .withEnv("DEVICE_SERVICE_CONSUMER_SECRET", CONSUMER_SECRET)
             .withEnv("DEVICE_SERVICE_READER_SECRET", READER_SECRET)
+            .withEnv("KEYCLOAK_ORCHESTRATOR_INTERNAL_SECRET", ORCHESTRATOR_SECRET)
+            .withEnv("KEYCLOAK_ORCHESTRATOR_BFF_SECRET", UUID.randomUUID().toString())
             .withEnv("JAVA_OPTS_APPEND", "-Xms256m -Xmx512m")
             .withCommand("start-dev", "--import-realm", "--http-port=8080", "--health-enabled=true")
             // Режим задаём явно: MountableFile переносит права файла рабочего дерева, а Keycloak читает импорт
@@ -126,6 +129,9 @@ public abstract class AbstractItTest {
         registry.add("SCHEMA_REGISTRY_URL", AbstractItTest::schemaRegistryUrl);
         // Как DEVICES_READ_DB_URL на стенде: недоступная (на паузе) база отвечает за секунды, а не зависает
         registry.add("spring.datasource.url", () -> jdbcUrl() + "?connectTimeout=3&socketTimeout=5");
+        registry.add("DEVICES_JOURNAL_DB_URL", () -> jdbcUrl() + "?connectTimeout=3&socketTimeout=5");
+        registry.add("DEVICES_JOURNAL_DB_USER", () -> DB_USER);
+        registry.add("DEVICES_JOURNAL_DB_PASSWORD", () -> DB_PASSWORD);
         registry.add("spring.datasource.username", () -> DB_USER);
         registry.add("spring.datasource.password", () -> DB_PASSWORD);
         registry.add("spring.data.redis.host", REDIS::getHost);

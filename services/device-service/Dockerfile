@@ -18,6 +18,9 @@ COPY services/events-collector-service/build.gradle.kts services/events-collecto
 COPY services/db-migrator/build.gradle.kts services/db-migrator/
 COPY services/device-collector-service/build.gradle.kts services/device-collector-service/
 COPY services/device-service-client/build.gradle.kts services/device-service-client/
+COPY services/event-service-client/build.gradle.kts services/event-service-client/
+COPY services/event-service/build.gradle.kts services/event-service/
+COPY services/api-orchestrator/build.gradle.kts services/api-orchestrator/
 COPY services/device-service/build.gradle.kts services/device-service/
 COPY services/failed-events-processor/build.gradle.kts services/failed-events-processor/
 # Клиент - зависимость сервиса (project), его исходники и контракт нужны при сборке

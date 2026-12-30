@@ -13,6 +13,9 @@ COPY avros/build.gradle.kts avros/
 COPY services/events-collector-service/build.gradle.kts services/events-collector-service/
 COPY services/device-collector-service/build.gradle.kts services/device-collector-service/
 COPY services/device-service-client/build.gradle.kts services/device-service-client/
+COPY services/event-service-client/build.gradle.kts services/event-service-client/
+COPY services/event-service/build.gradle.kts services/event-service/
+COPY services/api-orchestrator/build.gradle.kts services/api-orchestrator/
 COPY services/device-service/build.gradle.kts services/device-service/
 COPY services/failed-events-processor/build.gradle.kts services/failed-events-processor/
 COPY services/db-migrator services/db-migrator

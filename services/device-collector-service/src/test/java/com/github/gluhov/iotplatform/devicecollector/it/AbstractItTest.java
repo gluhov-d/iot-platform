@@ -94,6 +94,8 @@ public abstract class AbstractItTest {
     private static final String READ_PROXY_USER = "devices_read_app";
     private static final String READ_PROXY_PASSWORD = "it-read-proxy-pw";
     private static final String READER_PASSWORD = "it-reader-pw";
+    protected static final String JOURNAL_PROXY_USER = "devices_journal_app";
+    protected static final String JOURNAL_PROXY_PASSWORD = UUID.randomUUID().toString();
 
     protected static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.2.0")
             .withNetwork(NETWORK)
@@ -144,6 +146,8 @@ public abstract class AbstractItTest {
             .withEnv("SHARDING_PROXY_PASSWORD", PROXY_PASSWORD)
             .withEnv("DEVICES_READ_DB_USER", READ_PROXY_USER)
             .withEnv("DEVICES_READ_DB_PASSWORD", READ_PROXY_PASSWORD)
+            .withEnv("DEVICES_JOURNAL_DB_USER", JOURNAL_PROXY_USER)
+            .withEnv("DEVICES_JOURNAL_DB_PASSWORD", JOURNAL_PROXY_PASSWORD)
             .withEnv("SHARD_READER_PASSWORD", READER_PASSWORD)
             .withCopyFileToContainer(MountableFile.forHostPath(REPO_ROOT.resolve("infrastructure/config/shardingsphere")),
                     "/opt/init/conf")
@@ -166,11 +170,13 @@ public abstract class AbstractItTest {
                 .build();
         // Бакет как на стенде: Object Lock включает версии (FR-008)
         s3.createBucket(CreateBucketRequest.builder().bucket(BUCKET).objectLockEnabledForBucket(true).build());
-        // Как на стенде: схема на шардах до старта Proxy - Proxy читает метаданные таблиц при старте
-        DbMigrator.migrateAll(List.of(target(0, SHARD_0), target(1, SHARD_1)));
-        // Роль чтения создаётся до миграции: V3 выдаёт ей права на devices (как на репликах стенда)
+        // Роль чтения создаётся до миграции: V3/V4 выдают ей только SELECT на назначенные таблицы.
+        createReaderRole(SHARD_0, 0);
+        createReaderRole(SHARD_1, 1);
         createReaderRole(REPLICA_0, 0);
         createReaderRole(REPLICA_1, 1);
+        // Как на стенде: схема на шардах до старта Proxy - Proxy читает метаданные таблиц при старте
+        DbMigrator.migrateAll(List.of(target(0, SHARD_0), target(1, SHARD_1)));
         DbMigrator.migrateAll(List.of(target(0, REPLICA_0), target(1, REPLICA_1)));
         PROXY.start();
         // Процессор failed-events - вторым контекстом в этой JVM (R23): записывает объекты в бакет failed-events

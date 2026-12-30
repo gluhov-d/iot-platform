@@ -77,6 +77,8 @@ class ItEventsCollectorTest extends AbstractItTest {
     @MockitoSpyBean
     private DeviceInfoPublisher deviceInfoPublisher;
     @MockitoSpyBean
+    private com.github.gluhov.iotplatform.eventscollector.domain.port.out.DeviceEventRepository eventRepository;
+    @MockitoSpyBean
     private OutboxRepository outboxRepository;
     @MockitoSpyBean
     private PublishedDeviceStore publishedDeviceStore;
@@ -103,6 +105,76 @@ class ItEventsCollectorTest extends AbstractItTest {
     static void closeClients() {
         producer.close();
         deviceInfoKafkaConsumer.close();
+    }
+
+    @org.springframework.beans.factory.annotation.Value("${spring.kafka.consumer.group-id}")
+    private String ingestionGroup;
+
+    @Test
+    void givenOrchestratorAudit_whenUnknownDevice_thenHistoryOnlyAndNextTelemetryPublished() throws Exception {
+        String device = unique("dev"), audit = unique("audit"), telemetry = unique("evt");
+        long now = Instant.now().toEpochMilli();
+        var event = DeviceEvent.newBuilder().setEventId(audit).setDeviceId(device).setTimestampMs(now)
+                .setSourceSystem("api-orchestrator").setEventType("AGENT_UPDATE_ACCEPTED").setDevice(null).build();
+        var ack = producer.send(new ProducerRecord<>(EVENTS_TOPIC, device, event)).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        var partition = new org.apache.kafka.common.TopicPartition(EVENTS_TOPIC, ack.partition());
+        try (var admin = org.apache.kafka.clients.admin.Admin.create(Map.of("bootstrap.servers", kafka.getBootstrapServers()))) {
+            await().atMost(WAIT).untilAsserted(() -> {
+                var offsets = admin.listConsumerGroupOffsets(ingestionGroup).partitionsToOffsetAndMetadata()
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(offsets).containsKey(partition);
+                assertThat(offsets.get(partition).offset()).isGreaterThan(ack.offset());
+                assertThat(eventRows(audit)).isOne();
+            });
+        }
+        assertThat(jdbcClient.sql("SELECT device_id, event_type, source_system, device_snapshot FROM device_events FINAL WHERE event_id = :id")
+                .param("id", audit).query((rs, row) -> List.of(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+                .single()).containsExactly(device, "AGENT_UPDATE_ACCEPTED", "api-orchestrator", "");
+        assertThat(outboxRowCount(audit)).isZero();
+        publishOutbox.publishPendingBatch();
+        assertThat(publishedDeviceInfo(device)).isEmpty();
+        send(telemetry, device, now + 1);
+        awaitOutbox(telemetry);
+        publishOutbox.publishPendingBatch();
+        await().atMost(WAIT).untilAsserted(() -> assertThat(publishedDeviceInfo(device))
+                .extracting(DeviceInfo::getEventId).containsExactly(telemetry));
+    }
+
+    @Test
+    void givenAudit_whenHistoryInsertBlocked_thenOffsetRemainsUncommittedUntilInsert() throws Exception {
+        String device = unique("dev"), audit = unique("audit");
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        doAnswer(call -> {
+            var row = (com.github.gluhov.iotplatform.eventscollector.domain.model.DeviceEventRecord) call.getArgument(0);
+            if (audit.equals(row.eventId())) {
+                entered.countDown();
+                if (!release.await(20, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("history barrier timed out");
+            }
+            return call.callRealMethod();
+        }).when(eventRepository).insert(any());
+        try {
+            var event = DeviceEvent.newBuilder().setEventId(audit).setDeviceId(device).setTimestampMs(Instant.now().toEpochMilli())
+                    .setSourceSystem("api-orchestrator").setEventType("AGENT_UPDATE_ACCEPTED").setDevice(null).build();
+            var ack = producer.send(new ProducerRecord<>(EVENTS_TOPIC, device, event)).get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(entered.await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var partition = new org.apache.kafka.common.TopicPartition(EVENTS_TOPIC, ack.partition());
+            try (var admin = org.apache.kafka.clients.admin.Admin.create(Map.of("bootstrap.servers", kafka.getBootstrapServers()))) {
+                var offsets = admin.listConsumerGroupOffsets(ingestionGroup).partitionsToOffsetAndMetadata()
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(offsets.get(partition) == null || offsets.get(partition).offset() <= ack.offset()).isTrue();
+                assertThat(eventRows(audit)).isZero();
+                release.countDown();
+                await().atMost(WAIT).untilAsserted(() -> {
+                    assertThat(eventRows(audit)).isOne();
+                    var committed = admin.listConsumerGroupOffsets(ingestionGroup).partitionsToOffsetAndMetadata()
+                            .get(5, java.util.concurrent.TimeUnit.SECONDS);
+                    assertThat(committed.get(partition).offset()).isGreaterThan(ack.offset());
+                });
+            }
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test

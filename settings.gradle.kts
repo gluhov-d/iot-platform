@@ -18,5 +18,8 @@ findProject(":services:device-collector-service")?.name = "device-collector-serv
 include("services:device-service-client")
 // Точка входа CRUD и чтения устройств: команды - в Kafka, чтение - из модели чтения
 include("services:device-service")
+include("services:event-service-client")
+include("services:event-service")
+include("services:api-orchestrator")
 // Обработка ошибок и архив: failed-events → объекты в MinIO (specs/002-failed-events)
 include("services:failed-events-processor")

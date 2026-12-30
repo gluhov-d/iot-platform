@@ -155,7 +155,7 @@ printf 'traceparent:%s\t%s|%s\n' "${TRACEPARENT}" "${EVENT_KEY}" \
 # 2. ключ сообщения не равен deviceId (InvalidDeviceInfoException -> VALIDATION_FAILED)
 NOW_MS="$(( $(date +%s) * 1000 ))"
 printf 'x-check:fep-quick-check\t%s|%s\n' "${DEVICE_KEY}" \
-  "{\"deviceId\":\"${DEVICE_ID}\",\"emittedAtMs\":${NOW_MS},\"eventType\":\"CREATED\",\"eventId\":{\"string\":\"fep-check-${RUN_ID}\"},\"eventTimeMs\":{\"long\":${NOW_MS}},\"device\":null,\"operation\":null}" \
+  "{\"deviceId\":\"${DEVICE_ID}\",\"emittedAtMs\":${NOW_MS},\"eventType\":\"CREATED\",\"eventId\":{\"string\":\"fep-check-${RUN_ID}\"},\"eventTimeMs\":{\"long\":${NOW_MS}},\"device\":null,\"operation\":null,\"agentVersionChange\":null}" \
   | send_avro devices "${INFO_SCHEMA}" \
   || fail "failed to send the message to devices"
 

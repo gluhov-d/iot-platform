@@ -46,8 +46,10 @@ func ClientIDFromContext(ctx context.Context) (string, bool) {
 
 // requiredRoles — роль на каждый метод администратора; метод вне таблицы отклоняется.
 var requiredRoles = map[string]string{
-	RouterAdminPrefix + "CreateCommand": RoleCommandsWrite,
-	RouterAdminPrefix + "GetCommand":    RoleCommandsRead,
+	RouterAdminPrefix + "CreateCommand":          RoleCommandsWrite,
+	RouterAdminPrefix + "GetCommand":             RoleCommandsRead,
+	RouterAdminPrefix + "FindCommandByRequestId": RoleCommandsRead,
+	RouterAdminPrefix + "CancelCommand":          RoleCommandsWrite,
 }
 
 // Config — параметры проверки токена (переменные KEYCLOAK_*, JWT_CLOCK_SKEW, ROUTER_MANAGER_AUDIENCE).
@@ -144,6 +146,14 @@ func (v *Verifier) check(ctx context.Context, token, role, method string) (strin
 	}
 	// Как ServiceAccountValidator device-service: есть client_id, нет sid (пользовательский токен).
 	clientID, _ := claims["client_id"].(string)
+	const internal = "api-orchestrator-internal"
+	azp, _ := claims["azp"].(string)
+	if clientID == internal || azp == internal {
+		aud, err := claims.GetAudience()
+		if err != nil || len(aud) != 1 || aud[0] != v.audience || clientID != internal || azp != internal {
+			return "", status.Error(codes.Unauthenticated, "unauthenticated")
+		}
+	}
 	if clientID == "" {
 		v.logger.WarnContext(ctx, "токен без client_id", "method", method)
 		return "", status.Error(codes.PermissionDenied, "permission denied")

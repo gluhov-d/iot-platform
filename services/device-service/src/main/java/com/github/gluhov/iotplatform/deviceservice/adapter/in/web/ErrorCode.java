@@ -15,6 +15,8 @@ public enum ErrorCode {
     DEVICE_NOT_FOUND(HttpStatus.NOT_FOUND, "Device not found"),
     DEVICE_ALREADY_EXISTS(HttpStatus.CONFLICT, "Device already exists"),
     COMMAND_NOT_ACCEPTED(HttpStatus.SERVICE_UNAVAILABLE, "Command not accepted"),
+    COMMAND_OUTCOME_UNKNOWN(HttpStatus.SERVICE_UNAVAILABLE, "Command outcome unknown"),
+    AGENT_VERSION_CHANGE_NOT_OBSERVED(HttpStatus.NOT_FOUND, "Agent version change not observed"),
     READ_MODEL_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Read model unavailable"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Internal error");
 

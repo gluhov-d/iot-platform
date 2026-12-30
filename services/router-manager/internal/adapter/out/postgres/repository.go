@@ -59,6 +59,10 @@ const selectByRequestSQL = `SELECT ` + cmdColumns + ` FROM router_commands WHERE
 
 const selectByIDSQL = `SELECT ` + cmdColumns + ` FROM router_commands WHERE command_id = $1::uuid`
 
+const cancelSQL = `UPDATE router_commands SET status = 'CANCELLED', finished_at = now()
+WHERE command_id = $1::uuid AND status = 'NEW' AND sent_at IS NULL
+RETURNING ` + cmdColumns
+
 // issueSQL — «Выдача» (research.md R1): самая старая NEW роутера переходит в SENT одним выражением.
 const issueSQL = `UPDATE router_commands SET status = 'SENT', sent_at = now()
 WHERE command_id = (
@@ -176,6 +180,34 @@ func (r *Repository) Get(ctx context.Context, commandID string) (model.Command, 
 		return model.Command{}, model.ErrNotFound
 	}
 	return cmd, err
+}
+
+// FindByRequestID — сверка создания по паре (router_id, request_id).
+func (r *Repository) FindByRequestID(ctx context.Context, routerID, requestID string) (model.Command, error) {
+	cmd, err := scanCommand(r.pool.QueryRow(ctx, selectByRequestSQL, routerID, requestID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Command{}, model.ErrNotFound
+	}
+	return cmd, err
+}
+
+// Cancel и выдача через Poll/Watch конкурируют за переход одной строки из NEW.
+func (r *Repository) Cancel(ctx context.Context, commandID string) (model.Command, error) {
+	cmd, err := scanCommand(r.pool.QueryRow(ctx, cancelSQL, commandID))
+	if err == nil {
+		return cmd, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return model.Command{}, err
+	}
+	cur, err := r.Get(ctx, commandID)
+	if err != nil {
+		return model.Command{}, err
+	}
+	if cur.Status == model.StatusCancelled {
+		return cur, nil
+	}
+	return model.Command{}, model.ErrAlreadyIssued
 }
 
 // Report — «Ответ». applied = true: cur — запись после записи (с sent_at). applied = false: cur — текущая запись

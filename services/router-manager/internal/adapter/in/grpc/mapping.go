@@ -36,6 +36,8 @@ func toStatus(ctx context.Context, logger *slog.Logger, err error) error {
 		return status.Error(codes.NotFound, "команда не найдена")
 	case errors.Is(err, model.ErrCommandNotIssued):
 		return status.Error(codes.FailedPrecondition, "command not issued")
+	case errors.Is(err, model.ErrAlreadyIssued):
+		return status.Error(codes.FailedPrecondition, "command already issued")
 	case errors.Is(err, model.ErrStorageUnavailable),
 		errors.Is(err, model.ErrCommandNotCreated),
 		errors.Is(err, model.ErrResultUnknown):
@@ -100,6 +102,8 @@ func statusOut(s model.Status) routerv1.CommandStatus {
 		return routerv1.CommandStatus_COMMAND_STATUS_SUCCESS
 	case model.StatusFailed:
 		return routerv1.CommandStatus_COMMAND_STATUS_FAILED
+	case model.StatusCancelled:
+		return routerv1.CommandStatus_COMMAND_STATUS_CANCELLED
 	}
 	return routerv1.CommandStatus_COMMAND_STATUS_UNSPECIFIED
 }

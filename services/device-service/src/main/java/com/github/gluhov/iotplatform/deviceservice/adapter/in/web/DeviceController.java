@@ -1,10 +1,15 @@
 package com.github.gluhov.iotplatform.deviceservice.adapter.in.web;
 
 import com.github.gluhov.iotplatform.deviceservice.api.DevicesApi;
+import com.github.gluhov.iotplatform.deviceservice.api.model.AgentVersionChangeAccepted;
+import com.github.gluhov.iotplatform.deviceservice.api.model.AgentVersionChangeRequest;
+import com.github.gluhov.iotplatform.deviceservice.api.model.AgentVersionChangeResult;
 import com.github.gluhov.iotplatform.deviceservice.api.model.DeviceCommandAccepted;
 import com.github.gluhov.iotplatform.deviceservice.api.model.DeviceCreateRequest;
 import com.github.gluhov.iotplatform.deviceservice.api.model.DeviceResponse;
 import com.github.gluhov.iotplatform.deviceservice.api.model.DeviceUpdateRequest;
+import com.github.gluhov.iotplatform.deviceservice.domain.model.AgentVersionChange;
+import com.github.gluhov.iotplatform.deviceservice.domain.port.in.AgentVersionChangeUseCase;
 import com.github.gluhov.iotplatform.deviceservice.domain.model.DeviceCommand;
 import com.github.gluhov.iotplatform.deviceservice.domain.port.in.GetDeviceUseCase;
 import com.github.gluhov.iotplatform.deviceservice.domain.port.in.ManageDeviceUseCase;
@@ -37,13 +42,15 @@ public class DeviceController implements DevicesApi {
     private final Validator validator;
     private final GetDeviceUseCase getDevice;
     private final ManageDeviceUseCase manageDevice;
+    private final AgentVersionChangeUseCase agentVersionChanges;
     private final DeviceMapper deviceMapper;
 
     public DeviceController(Validator validator, GetDeviceUseCase getDevice, ManageDeviceUseCase manageDevice,
-                            DeviceMapper deviceMapper) {
+                            AgentVersionChangeUseCase agentVersionChanges, DeviceMapper deviceMapper) {
         this.validator = validator;
         this.getDevice = getDevice;
         this.manageDevice = manageDevice;
+        this.agentVersionChanges = agentVersionChanges;
         this.deviceMapper = deviceMapper;
     }
 
@@ -83,6 +90,36 @@ public class DeviceController implements DevicesApi {
         return accepted(manageDevice.delete(deviceId));
     }
 
+    @Override
+    public ResponseEntity<AgentVersionChangeAccepted> requestAgentVersionChange(
+            String deviceId, @Valid AgentVersionChangeRequest request) {
+        checkDeviceId(deviceId);
+        checkStepId(request.getStepId());
+        AgentVersionChange.Action action = AgentVersionChange.Action.valueOf(request.getAction().getValue());
+        if (action == AgentVersionChange.Action.SET && request.getTargetVersion() == null
+                || action == AgentVersionChange.Action.RESTORE && request.getTargetVersion() != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "targetVersion is required only for SET");
+        }
+        AgentVersionChange change = agentVersionChanges.submit(deviceId, request.getStepId(), request.getOperationId(),
+                action, request.getTargetVersion());
+        var response = new AgentVersionChangeAccepted(deviceId, change.operationId(), change.stepId(),
+                AgentVersionChangeAccepted.ActionEnum.valueOf(change.action().name()),
+                change.acceptedAt().atOffset(java.time.ZoneOffset.UTC));
+        return ResponseEntity.accepted().body(response);
+    }
+
+    @Override
+    public ResponseEntity<AgentVersionChangeResult> getAgentVersionChange(String deviceId, String stepId) {
+        checkDeviceId(deviceId);
+        checkStepId(stepId);
+        var result = agentVersionChanges.find(deviceId, stepId);
+        var response = new AgentVersionChangeResult(result.deviceId(), result.stepId(), result.operationId(),
+                AgentVersionChangeResult.ResultEnum.valueOf(result.result().name()));
+        response.setOldVersion(result.oldVersion());
+        response.setRouterId(result.routerId());
+        return ResponseEntity.ok(response);
+    }
+
     /** 202: команда подтверждена Kafka; Location - адрес устройства для последующего чтения. */
     private ResponseEntity<DeviceCommandAccepted> accepted(DeviceCommand command) {
         URI location = UriComponentsBuilder.fromPath("/api/v1/devices/{deviceId}")
@@ -100,12 +137,27 @@ public class DeviceController implements DevicesApi {
         }
     }
 
+    private void checkStepId(String stepId) {
+        var violations = validator.validate(new StepIdPath(stepId));
+        if (!violations.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, violations.iterator().next().getMessage());
+        }
+    }
+
     // Носитель проверок для одного параметра пути (сами ограничения - только здесь, не на @PathVariable)
     private record DeviceIdPath(
             @NotBlank
             @Size(max = 128)
             @Pattern(regexp = "^[^/\\s]+$")
             String deviceId
+    ) {
+    }
+
+    private record StepIdPath(
+            @NotBlank
+            @Size(max = 128)
+            @Pattern(regexp = "^[A-Za-z0-9._:-]+$")
+            String stepId
     ) {
     }
 }

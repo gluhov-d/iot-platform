@@ -19,6 +19,10 @@ service RouterAdminService {
   rpc CreateCommand(CreateCommandRequest) returns (CreateCommandResponse);
   // Текущий статус команды. Роль commands.read.
   rpc GetCommand(GetCommandRequest) returns (GetCommandResponse);
+  // Сверка после потери ответа CreateCommand. NOT_FOUND не доказывает отказ записи.
+  rpc FindCommandByRequestId(FindCommandByRequestIdRequest) returns (FindCommandByRequestIdResponse);
+  // Только до выдачи роутеру. Повтор для CANCELLED подтверждает прежний результат.
+  rpc CancelCommand(CancelCommandRequest) returns (CancelCommandResponse);
 }
 
 // Методы роутера: подпись HMAC в метаданных x-router-id, x-router-ts, x-router-key-id, x-router-sig (ADR-0023).
@@ -49,6 +53,7 @@ enum CommandStatus {
   COMMAND_STATUS_SENT = 2;
   COMMAND_STATUS_SUCCESS = 3;
   COMMAND_STATUS_FAILED = 4;
+  COMMAND_STATUS_CANCELLED = 5;
 }
 
 // Причина FAILED.
@@ -108,6 +113,23 @@ message GetCommandRequest {
 
 message GetCommandResponse {
   Command command = 1;
+}
+
+message FindCommandByRequestIdRequest {
+  string router_id = 1;
+  string request_id = 2;
+}
+
+message FindCommandByRequestIdResponse {
+  Command command = 1;
+}
+
+message CancelCommandRequest {
+  string command_id = 1;
+}
+
+message CancelCommandResponse {
+  CommandStatus status = 1;
 }
 
 message PollCommandRequest {}

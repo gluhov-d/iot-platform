@@ -23,12 +23,13 @@ const (
 	StatusNew     Status = "NEW"
 	StatusSent    Status = "SENT"
 	StatusSuccess Status = "SUCCESS"
-	StatusFailed  Status = "FAILED"
+	StatusFailed    Status = "FAILED"
+	StatusCancelled Status = "CANCELLED"
 )
 
 // Final сообщает, что статус итоговый и больше не меняется.
 func (s Status) Final() bool {
-	return s == StatusSuccess || s == StatusFailed
+	return s == StatusSuccess || s == StatusFailed || s == StatusCancelled
 }
 
 // FailureReason — причина FAILED.
@@ -131,6 +132,14 @@ func (n NewCommand) Pending(id string) Command {
 		Status:    StatusNew,
 		CreatedBy: n.CreatedBy,
 	}
+}
+
+// ValidateRequestID — ключ идемпотентности по шаблону data-model.md.
+func ValidateRequestID(id string) error {
+	if !requestIDRe.MatchString(id) {
+		return invalid("request_id", "обязателен, 1–128 символов из [A-Za-z0-9._:-]")
+	}
+	return nil
 }
 
 // ValidateRouterID — идентификатор роутера по шаблону data-model.md.

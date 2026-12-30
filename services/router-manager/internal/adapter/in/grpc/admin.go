@@ -18,6 +18,8 @@ import (
 type Admin interface {
 	Create(ctx context.Context, in model.NewCommand) (model.Command, bool, error)
 	Get(ctx context.Context, commandID string) (model.Command, error)
+	FindByRequestID(ctx context.Context, routerID, requestID string) (model.Command, error)
+	Cancel(ctx context.Context, commandID string) (model.Command, error)
 }
 
 // Agent — то, что RouterAgentService берёт у домена (реализация — service.CommandService).
@@ -62,6 +64,24 @@ func (h *adminHandler) GetCommand(ctx context.Context, req *routerv1.GetCommandR
 		return nil, toStatus(ctx, h.logger, err)
 	}
 	return &routerv1.GetCommandResponse{Command: commandOut(cmd)}, nil
+}
+
+// FindCommandByRequestId сверяет создание по паре router_id/request_id; NOT_FOUND не доказывает отказ записи.
+func (h *adminHandler) FindCommandByRequestId(ctx context.Context, req *routerv1.FindCommandByRequestIdRequest) (*routerv1.FindCommandByRequestIdResponse, error) {
+	cmd, err := h.svc.FindByRequestID(ctx, req.GetRouterId(), req.GetRequestId())
+	if err != nil {
+		return nil, toStatus(ctx, h.logger, err)
+	}
+	return &routerv1.FindCommandByRequestIdResponse{Command: commandOut(cmd)}, nil
+}
+
+// CancelCommand отменяет только невыданную команду; уже выданная команда даёт FAILED_PRECONDITION.
+func (h *adminHandler) CancelCommand(ctx context.Context, req *routerv1.CancelCommandRequest) (*routerv1.CancelCommandResponse, error) {
+	cmd, err := h.svc.Cancel(ctx, req.GetCommandId())
+	if err != nil {
+		return nil, toStatus(ctx, h.logger, err)
+	}
+	return &routerv1.CancelCommandResponse{Status: statusOut(cmd.Status)}, nil
 }
 
 // createStatus различает подтверждённый откат и неизвестный результат записи (ADR-0027).

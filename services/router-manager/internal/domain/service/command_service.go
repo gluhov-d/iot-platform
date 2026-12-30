@@ -148,6 +148,24 @@ func (s *CommandService) Get(ctx context.Context, commandID string) (model.Comma
 	return cmd, nil
 }
 
+// FindByRequestID сверяет результат создания по ключу идемпотентности.
+func (s *CommandService) FindByRequestID(ctx context.Context, routerID, requestID string) (model.Command, error) {
+	if err := model.ValidateRouterID(routerID); err != nil {
+		return model.Command{}, err
+	}
+	if err := model.ValidateRequestID(requestID); err != nil {
+		return model.Command{}, err
+	}
+	cmd, err := s.store.FindByRequestID(ctx, routerID, requestID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return model.Command{}, model.ErrNotFound
+		}
+		return model.Command{}, s.storageError(ctx, "сверка создания", err)
+	}
+	return cmd, nil
+}
+
 // Report применяет итог роутера. applied = true — итог записан; false — итог уже был (повтор или поздний ответ).
 // Команда в NEW — model.ErrCommandNotIssued; чужая или несуществующая — model.ErrNotFound.
 func (s *CommandService) Report(ctx context.Context, routerID, commandID string, out model.Outcome, msg string) (model.Command, bool, error) {

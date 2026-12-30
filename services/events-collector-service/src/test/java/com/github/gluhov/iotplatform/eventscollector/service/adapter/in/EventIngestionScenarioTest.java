@@ -67,6 +67,40 @@ class EventIngestionScenarioTest {
     }
 
     @Test
+    void givenAgentAudit_whenOnEvent_thenAcknowledgeAfterHistoryWithoutOutbox() {
+        var audit = DeviceEvent.newBuilder(validEvent()).setDevice(null).setSourceSystem("api-orchestrator")
+                .setEventType("AGENT_UPDATE_ACCEPTED").build();
+        listener.onEvent(record(audit), ack);
+        var order = inOrder(deviceEventRepository, ack);
+        order.verify(deviceEventRepository).insert(org.mockito.ArgumentMatchers.any());
+        order.verify(ack).acknowledge();
+        org.mockito.Mockito.verifyNoInteractions(outboxRepository);
+        verify(metrics).eventProcessed();
+        verify(metrics, org.mockito.Mockito.never()).outboxCandidateCreated();
+    }
+
+    @Test
+    void givenAgentAuditWithValidSnapshot_whenOnEvent_thenStoreHistoryWithoutOutbox() {
+        var audit = DeviceEvent.newBuilder(validEvent()).setDevice(snapshot(DEVICE_ID, com.github.gluhov.iotplatform.events.avro.DeviceStatus.ACTIVE))
+                .setSourceSystem("api-orchestrator").setEventType("AGENT_UPDATE_ACCEPTED").build();
+        listener.onEvent(record(audit), ack);
+        ArgumentCaptor<DeviceEventRecord> row = ArgumentCaptor.forClass(DeviceEventRecord.class);
+        verify(deviceEventRepository).insert(row.capture());
+        assertThat(row.getValue().deviceSnapshot()).isNotBlank();
+        verifyNoInteractions(outboxRepository);
+        verify(ack).acknowledge();
+        verify(metrics).eventProcessed();
+        verify(metrics, never()).outboxCandidateCreated();
+    }
+
+    @Test
+    void givenAgentAuditFromUnexpectedSource_whenOnEvent_thenRejectWithoutWritesOrAck() {
+        var audit = DeviceEvent.newBuilder(validEvent()).setDevice(null).setSourceSystem("other-source")
+                .setEventType("AGENT_UPDATE_ACCEPTED").build();
+        assertRejected(audit);
+    }
+
+    @Test
     @DisplayName("Receive valid event then store event and outbox and acknowledge")
     void givenValidEvent_whenOnEvent_thenStoreAndAcknowledge() {
         DeviceEvent deviceEvent = validEvent();

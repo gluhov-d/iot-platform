@@ -144,6 +144,40 @@ otelcol.exporter.otlp "tempo" {
   }
 }
 
+// api-orchestrator: management server is configured on 8081 in Compose; endpoint is /actuator/prometheus.
+discovery.dns "api_orchestrator" {
+  names            = ["api-orchestrator"]
+  type             = "A"
+  port             = 8081
+  refresh_interval = "15s"
+}
+
+prometheus.scrape "api_orchestrator" {
+  targets         = discovery.dns.api_orchestrator.targets
+  job_name        = "api-orchestrator"
+  metrics_path    = "/actuator/prometheus"
+  scrape_interval = "5s"
+  scrape_timeout  = "5s"
+  forward_to      = [prometheus.remote_write.mimir.receiver]
+}
+
+// event-service listens on 8080; scrape Spring Boot Actuator's Prometheus endpoint.
+discovery.dns "event_service" {
+  names            = ["event-service"]
+  type             = "A"
+  port             = 8080
+  refresh_interval = "15s"
+}
+
+prometheus.scrape "event_service" {
+  targets         = discovery.dns.event_service.targets
+  job_name        = "event-service"
+  metrics_path    = "/actuator/prometheus"
+  scrape_interval = "5s"
+  scrape_timeout  = "5s"
+  forward_to      = [prometheus.remote_write.mimir.receiver]
+}
+
 // --------------------------------------------------- метрики сервисов платформы
 // events-collector-service, device-collector-service, device-service, failed-events-processor: DNS Docker возвращает все экземпляры сервиса,
 // поэтому при --scale каждый скрейпится отдельно. Метки как при прямом сборе Prometheus: job - имя сервиса,

@@ -11,6 +11,8 @@ var (
 	ErrNotFound = errors.New("команда не найдена")
 	// ErrCommandNotIssued — ответ на команду в статусе NEW: роутер её не получал (FAILED_PRECONDITION).
 	ErrCommandNotIssued = errors.New("команда не выдана")
+	// ErrAlreadyIssued — отмена невозможна, поскольку команда уже выдавалась.
+	ErrAlreadyIssued = errors.New("команда уже выдавалась")
 	// ErrStorageUnavailable — хранилище недоступно (UNAVAILABLE).
 	ErrStorageUnavailable = errors.New("хранилище недоступно")
 	// ErrCommandNotCreated — запись точно не выполнена; повтор создания безопасен (COMMAND_NOT_CREATED).

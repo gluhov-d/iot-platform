@@ -3,19 +3,100 @@
   "enabled": true,
   "sslRequired": "none",
   "accessTokenLifespan": 300,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
   "roles": {
+    "realm": [ { "name": "devices.read" }, { "name": "agents.update" } ],
     "client": {
       "device-service": [
         { "name": "devices.read" },
+        { "name": "devices.agent.read" },
+        { "name": "devices.agent.write" },
         { "name": "devices.write" }
       ],
       "router-manager": [
         { "name": "commands.read" },
         { "name": "commands.write" }
+      ],
+      "event-service": [
+        { "name": "events.read" },
+        { "name": "events.write" }
       ]
     }
   },
+  "clientScopes": [
+    {
+      "name": "basic", "protocol": "openid-connect",
+      "protocolMappers": [
+        { "name": "sub", "protocol": "openid-connect", "protocolMapper": "oidc-sub-mapper",
+          "config": { "access.token.claim": "true", "introspection.token.claim": "true" } }
+      ]
+    },
+    {
+      "name": "platform-roles", "protocol": "openid-connect",
+      "protocolMappers": [
+        { "name": "realm-roles", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": { "claim.name": "realm_access.roles", "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true" } },
+        { "name": "client-roles", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": { "claim.name": "resource_access.${client_id}.roles", "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true" } }
+      ]
+    },
+    {
+      "name": "access-device-service", "protocol": "openid-connect",
+      "protocolMappers": [
+        { "name": "audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "device-service", "access.token.claim": "true" } },
+        { "name": "device-roles", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": { "usermodel.clientRoleMapping.clientId": "device-service", "claim.name": "resource_access.device-service.roles",
+            "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true" } }
+      ]
+    },
+    {
+      "name": "access-event-service", "protocol": "openid-connect",
+      "protocolMappers": [
+        { "name": "audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "event-service", "access.token.claim": "true" } },
+        { "name": "event-roles", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": { "usermodel.clientRoleMapping.clientId": "event-service", "claim.name": "resource_access.event-service.roles",
+            "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true" } }
+      ]
+    },
+    {
+      "name": "access-router-manager", "protocol": "openid-connect",
+      "protocolMappers": [
+        { "name": "audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "router-manager", "access.token.claim": "true" } },
+        { "name": "router-roles", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": { "usermodel.clientRoleMapping.clientId": "router-manager", "claim.name": "resource_access.router-manager.roles",
+            "multivalued": "true", "jsonType.label": "String", "access.token.claim": "true" } }
+      ]
+    }
+  ],
   "clients": [
+    {
+      "clientId": "event-service", "enabled": true, "bearerOnly": true,
+      "standardFlowEnabled": false, "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "api-orchestrator-bff", "enabled": true, "publicClient": false,
+      "standardFlowEnabled": false, "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true, "serviceAccountsEnabled": false,
+      "secret": "${KEYCLOAK_ORCHESTRATOR_BFF_SECRET}",
+      "defaultClientScopes": [ "basic", "platform-roles" ],
+      "protocolMappers": [
+        { "name": "browser-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "api-orchestrator-bff", "access.token.claim": "true" } }
+      ]
+    },
+    {
+      "clientId": "api-orchestrator-internal", "enabled": true, "publicClient": false,
+      "standardFlowEnabled": false, "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false, "serviceAccountsEnabled": true,
+      "secret": "${KEYCLOAK_ORCHESTRATOR_INTERNAL_SECRET}",
+      "defaultClientScopes": [ "basic", "service_account" ],
+      "optionalClientScopes": [ "access-device-service", "access-event-service", "access-router-manager" ]
+    },
     {
       "clientId": "device-service",
       "name": "Device service (resource server)",
@@ -36,6 +117,7 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
       "secret": "${DEVICE_SERVICE_CONSUMER_SECRET}",
+      "defaultClientScopes": [ "basic", "service_account", "platform-roles" ],
       "protocolMappers": [
         {
           "name": "device-service-audience",
@@ -60,6 +142,7 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
       "secret": "${DEVICE_SERVICE_READER_SECRET}",
+      "defaultClientScopes": [ "basic", "service_account", "platform-roles" ],
       "protocolMappers": [
         {
           "name": "device-service-audience",
@@ -94,6 +177,7 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
       "secret": "${ROUTER_MANAGER_CONSUMER_SECRET}",
+      "defaultClientScopes": [ "basic", "service_account", "platform-roles" ],
       "protocolMappers": [
         {
           "name": "router-manager-audience",
@@ -118,6 +202,7 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
       "secret": "${ROUTER_MANAGER_READER_SECRET}",
+      "defaultClientScopes": [ "basic", "service_account", "platform-roles" ],
       "protocolMappers": [
         {
           "name": "router-manager-audience",
@@ -134,6 +219,15 @@
     }
   ],
   "users": [
+    {
+      "username": "service-account-api-orchestrator-internal", "enabled": true,
+      "serviceAccountClientId": "api-orchestrator-internal",
+      "clientRoles": {
+        "device-service": [ "devices.read", "devices.agent.read", "devices.agent.write" ],
+        "event-service": [ "events.read", "events.write" ],
+        "router-manager": [ "commands.read", "commands.write" ]
+      }
+    },
     {
       "username": "service-account-device-service-consumer",
       "enabled": true,
